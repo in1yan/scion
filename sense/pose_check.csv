@@ -1,0 +1,1 @@
+t_collector,node,local_ts_us,channel,rssi,src_mac,seq,retry,ie_hash,x_m,y_m,heading_deg,pose_age_ms,label
