@@ -1,0 +1,342 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>If-I-Wi-Fi · Wi-Fi Radar</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  *, *::before, *::after { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    background: #050a08; color: #d5f5e3; overflow: hidden;
+  }
+  .app { display: grid; grid-template-rows: 54px 1fr; height: 100vh; }
+  header {
+    display: flex; align-items: center; gap: 14px; padding: 0 18px;
+    background: #08120e; border-bottom: 1px solid #143324;
+  }
+  header h1 {
+    margin: 0; font-size: 14px; letter-spacing: 2px; font-weight: 700;
+    color: #4ade80; text-transform: uppercase;
+  }
+  header h1 small { color: #3f7a5a; font-weight: 400; letter-spacing: 1px; }
+  .pill {
+    font: 11px/1 ui-monospace, SFMono-Regular, Menlo, monospace;
+    color: #86efac; background: #0d2118; border: 1px solid #1d5638;
+    border-radius: 999px; padding: 6px 10px;
+  }
+  .status { margin-left: auto; display: flex; align-items: center; gap: 8px;
+            font: 11px ui-monospace, monospace; color: #6b9c80; }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: #ef4444; }
+  .status.live .dot { background: #22c55e; box-shadow: 0 0 8px #22c55e; }
+
+  .main { display: grid; grid-template-columns: 1fr 320px; min-height: 0; }
+  .radar-wrap {
+    position: relative; min-height: 0; display: flex; align-items: center;
+    justify-content: center; overflow: hidden;
+    background: radial-gradient(circle at 50% 50%, #0a1c13 0%, #050a08 72%);
+  }
+  canvas { display: block; }
+  .corner {
+    position: absolute; font: 10px ui-monospace, monospace;
+    color: #3f7a5a; letter-spacing: 1px; pointer-events: none;
+  }
+  .corner.tl { top: 12px; left: 14px; }
+  .corner.tr { top: 12px; right: 14px; text-align: right; }
+  .corner.bl { bottom: 12px; left: 14px; max-width: 60%; line-height: 1.5; }
+
+  aside {
+    border-left: 1px solid #143324; background: #07100c;
+    display: grid; grid-template-rows: auto 1fr auto; min-height: 0;
+  }
+  .aside-head { padding: 12px 14px; border-bottom: 1px solid #143324; }
+  .aside-head b { font-size: 11px; letter-spacing: 1.5px; color: #4ade80; }
+  .aside-head div { font: 11px ui-monospace, monospace; color: #5f8f74; margin-top: 6px; }
+  #aplist { overflow-y: auto; min-height: 0; }
+  .row {
+    padding: 9px 14px; border-bottom: 1px solid #0f231a; cursor: pointer;
+  }
+  .row:hover { background: #0c1d15; }
+  .row.sel { background: #102a1d; box-shadow: inset 2px 0 #4ade80; }
+  .row .ssid {
+    font-size: 12px; color: #e2f5e9; white-space: nowrap;
+    overflow: hidden; text-overflow: ellipsis;
+  }
+  .row.conn .ssid::after { content: " ●"; color: #22d3ee; }
+  .row .meta {
+    display: flex; justify-content: space-between; margin-top: 4px;
+    font: 10px ui-monospace, monospace; color: #6b9c80;
+  }
+  .trend.approaching { color: #fb923c; }
+  .trend.receding { color: #60a5fa; }
+  .trend.stable { color: #6b9c80; }
+  #detail {
+    border-top: 1px solid #143324; padding: 12px 14px; min-height: 96px;
+    font: 11px/1.6 ui-monospace, monospace; color: #7faf92;
+  }
+  #detail b { color: #4ade80; }
+  #detail .k { color: #527a63; }
+
+  @media (max-width: 760px) {
+    .main { grid-template-columns: 1fr; grid-template-rows: minmax(280px, 1fr) 40vh; }
+    aside { border-left: 0; border-top: 1px solid #143324; }
+  }
+</style>
+</head>
+<body>
+<div class="app">
+  <header>
+    <h1>If-I-Wi-Fi <small>// RADAR</small></h1>
+    <span class="pill" id="source">starting…</span>
+    <span class="pill" id="count">0 APs</span>
+    <div class="status" id="status"><span class="dot"></span><span id="clock">--:--:--</span></div>
+  </header>
+  <div class="main">
+    <div class="radar-wrap">
+      <canvas id="radar"></canvas>
+      <div class="corner tl">RANGE / RSSI SCAN<br>ACTIVE SWEEP</div>
+      <div class="corner tr" id="model">d = 10^((RSSI₁ₘ − RSSI) / 10n)</div>
+      <div class="corner bl">Angles are a stable hash of each BSSID, <b>not a measured bearing</b> —
+        one Wi-Fi radio gives range only. Watch blips move in/out along their radius.</div>
+    </div>
+    <aside>
+      <div class="aside-head">
+        <b>DETECTED ACCESS POINTS</b>
+        <div id="summary">waiting for first scan…</div>
+      </div>
+      <div id="aplist"></div>
+      <div id="detail">Click a blip or a row to track it.</div>
+    </aside>
+  </div>
+</div>
+
+<script>
+const TAU = Math.PI * 2;
+const SPEED = TAU / 5;               // one full sweep every 5 seconds
+const cvs = document.getElementById('radar');
+const ctx = cvs.getContext('2d');
+
+let size = 0, cx = 0, cy = 0, R = 0;
+let sweep = -Math.PI / 2, prevSweep = sweep, lastFrame = performance.now();
+let state = { aps: [], history: {}, max_range: 30, source: 'starting', ts: 0, error: null };
+let selected = null;
+const pings = Object.create(null);
+
+function resize() {
+  const wrap = cvs.parentElement;
+  const side = Math.min(wrap.clientWidth, wrap.clientHeight) - 24;
+  size = Math.max(240, side);
+  const dpr = window.devicePixelRatio || 1;
+  cvs.width = Math.round(size * dpr);
+  cvs.height = Math.round(size * dpr);
+  cvs.style.width = size + 'px';
+  cvs.style.height = size + 'px';
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  cx = size / 2; cy = size / 2; R = size / 2 - 36;
+}
+window.addEventListener('resize', resize);
+
+function distToR(d) {
+  const max = state.max_range || 30;
+  return R * Math.log1p(Math.max(0, d)) / Math.log1p(max);
+}
+
+function drawGrid() {
+  ctx.save();
+  ctx.strokeStyle = 'rgba(74,222,128,0.13)';
+  ctx.lineWidth = 1;
+  for (const d of [1, 2, 5, 10, 20, 30, 50, 100]) {
+    if (d > state.max_range) continue;
+    const r = distToR(d);
+    ctx.beginPath(); ctx.arc(cx, cy, r, 0, TAU); ctx.stroke();
+    ctx.fillStyle = 'rgba(134,239,172,0.5)';
+    ctx.font = '10px ui-monospace, monospace';
+    ctx.fillText(d + 'm', cx + 5, cy - r - 3);
+  }
+  for (let a = 0; a < TAU; a += Math.PI / 6) {
+    ctx.beginPath(); ctx.moveTo(cx, cy);
+    ctx.lineTo(cx + Math.cos(a) * R, cy + Math.sin(a) * R); ctx.stroke();
+  }
+  ctx.strokeStyle = 'rgba(74,222,128,0.3)';
+  ctx.beginPath(); ctx.moveTo(cx - R, cy); ctx.lineTo(cx + R, cy); ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(cx, cy - R); ctx.lineTo(cx, cy + R); ctx.stroke();
+  ctx.restore();
+}
+
+function drawSweep() {
+  const N = 44, step = 0.055;
+  for (let i = N - 1; i >= 0; i--) {
+    const a0 = sweep - (i + 1) * step, a1 = sweep - i * step;
+    ctx.beginPath(); ctx.moveTo(cx, cy);
+    ctx.arc(cx, cy, R, a0, a1); ctx.closePath();
+    ctx.fillStyle = 'rgba(34,197,94,' + (0.09 * (1 - i / N)).toFixed(3) + ')';
+    ctx.fill();
+  }
+  ctx.beginPath(); ctx.moveTo(cx, cy);
+  ctx.lineTo(cx + Math.cos(sweep) * R, cy + Math.sin(sweep) * R);
+  ctx.strokeStyle = 'rgba(190,255,205,0.85)'; ctx.lineWidth = 1.5; ctx.stroke();
+}
+
+function passed(prev, cur, target) {
+  target = ((target % TAU) + TAU) % TAU;
+  if (cur >= prev) return target > prev && target <= cur;
+  return target > prev || target <= cur;
+}
+
+function colorOf(ap) {
+  if (ap.connected) return [34, 211, 238];
+  if (ap.trend === 'approaching') return [251, 146, 60];
+  if (ap.trend === 'receding') return [96, 165, 250];
+  return [74, 222, 128];
+}
+
+function drawTrail() {
+  if (!selected || !(state.history || {})[selected]) return;
+  const ap = (state.aps || []).find(a => a.bssid === selected);
+  if (!ap) return;
+  const pts = state.history[selected];
+  if (pts.length < 2) return;
+  ctx.save();
+  ctx.beginPath();
+  pts.forEach((p, i) => {
+    const r = distToR(p[1]);
+    const x = cx + Math.cos(ap.angle) * r, y = cy + Math.sin(ap.angle) * r;
+    if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+  });
+  ctx.strokeStyle = 'rgba(56,189,248,0.45)';
+  ctx.setLineDash([4, 4]); ctx.lineWidth = 1.5; ctx.stroke();
+  ctx.restore();
+}
+
+function drawBlips(now) {
+  ctx.save();
+  ctx.font = '11px ui-monospace, monospace';
+  for (const ap of state.aps || []) {
+    if (!ap.in_range) continue;
+    const r = distToR(ap.distance);
+    const x = cx + Math.cos(ap.angle) * r, y = cy + Math.sin(ap.angle) * r;
+    if (passed(prevSweep, sweep, ap.angle)) pings[ap.bssid] = now;
+    const age = now - (pings[ap.bssid] || 0);
+    const glow = Math.max(0.22, Math.exp(-age / 1400));
+    const c = colorOf(ap);
+    const rgb = c.join(',');
+
+    ctx.beginPath(); ctx.arc(x, y, ap.connected ? 5 : 4, 0, TAU);
+    ctx.fillStyle = 'rgba(' + rgb + ',' + glow.toFixed(3) + ')';
+    ctx.shadowColor = 'rgba(' + rgb + ',' + glow.toFixed(3) + ')';
+    ctx.shadowBlur = 14 * glow;
+    ctx.fill();
+    ctx.shadowBlur = 0;
+
+    if (ap.bssid === selected) {
+      ctx.beginPath(); ctx.arc(x, y, 10, 0, TAU);
+      ctx.strokeStyle = 'rgba(255,255,255,0.6)'; ctx.lineWidth = 1; ctx.stroke();
+    }
+    ctx.fillStyle = 'rgba(226,232,240,' + (0.35 + 0.55 * glow).toFixed(3) + ')';
+    ctx.fillText(String(ap.ssid || '').slice(0, 16), x + 9, y - 4);
+    ctx.fillStyle = 'rgba(148,163,184,' + (0.30 + 0.5 * glow).toFixed(3) + ')';
+    ctx.fillText(ap.distance.toFixed(1) + 'm', x + 9, y + 9);
+  }
+  ctx.beginPath(); ctx.arc(cx, cy, 3, 0, TAU);
+  ctx.fillStyle = '#86efac'; ctx.fill();
+  ctx.fillStyle = 'rgba(134,239,172,0.75)';
+  ctx.fillText('YOU', cx + 8, cy + 4);
+  ctx.restore();
+}
+
+function frame(now) {
+  const dt = Math.min(0.1, (now - lastFrame) / 1000);
+  lastFrame = now;
+  prevSweep = sweep;
+  sweep = (sweep + SPEED * dt) % TAU;
+  ctx.clearRect(0, 0, size, size);
+  drawGrid(); drawSweep(); drawTrail(); drawBlips(now);
+  requestAnimationFrame(frame);
+}
+
+function esc(s) {
+  return String(s).replace(/[&<>"']/g, ch => (
+    { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]
+  ));
+}
+
+function renderList() {
+  const rows = (state.aps || []).slice().sort((a, b) => a.distance - b.distance);
+  document.getElementById('aplist').innerHTML = rows.map(ap => {
+    const arrow = ap.trend === 'approaching' ? '▼' : ap.trend === 'receding' ? '▲' : '–';
+    return '<div class="row' + (ap.bssid === selected ? ' sel' : '') +
+      (ap.connected ? ' conn' : '') + '" data-bssid="' + ap.bssid + '">' +
+      '<div class="ssid">' + esc(ap.ssid) + '</div>' +
+      '<div class="meta"><span>' + ap.rssi.toFixed(0) + ' dBm</span>' +
+      '<span>CH ' + ap.channel + '</span>' +
+      '<span class="trend ' + ap.trend + '">' + arrow + ' ' + ap.distance.toFixed(1) + 'm</span>' +
+      '</div></div>';
+  }).join('') || '<div class="row">No access points in range.</div>';
+
+  const sel = rows.find(a => a.bssid === selected);
+  document.getElementById('detail').innerHTML = sel ?
+    '<b>' + esc(sel.ssid) + '</b><br>' +
+    '<span class="k">BSSID</span>   ' + esc(sel.bssid) + '<br>' +
+    '<span class="k">RANGE</span>   ' + sel.distance.toFixed(2) + ' m  (' + sel.trend + ')<br>' +
+    '<span class="k">SIGNAL</span>  ' + sel.rssi.toFixed(0) + ' dBm · ' + sel.quality + '%<br>' +
+    '<span class="k">CH / SEC</span> ' + sel.channel + ' / ' + esc(sel.security) +
+    (sel.connected ? '  <b>◉ LINKED</b>' : '') :
+    'Click a blip or a row to track it.';
+}
+
+function renderHeader() {
+  const live = state.ts && (Date.now() / 1000 - state.ts < 6);
+  document.getElementById('status').classList.toggle('live', !!live);
+  document.getElementById('clock').textContent =
+    state.ts ? new Date(state.ts * 1000).toLocaleTimeString() : '--:--:--';
+  document.getElementById('source').textContent = state.error ? 'ERROR: ' + state.error : state.source;
+  document.getElementById('count').textContent = (state.aps || []).length + ' APs';
+  const inRange = (state.aps || []).filter(a => a.in_range).length;
+  document.getElementById('summary').textContent =
+    inRange + ' in range · ' + (state.aps || []).length + ' seen · ' +
+    (state.max_range || 30) + ' m outer ring';
+  document.getElementById('model').textContent =
+    'RSSI₁ₘ ' + state.ref_rssi + ' dBm · n=' + state.exponent;
+}
+
+document.getElementById('aplist').addEventListener('click', e => {
+  const row = e.target.closest('.row');
+  if (!row || !row.dataset.bssid) return;
+  selected = selected === row.dataset.bssid ? null : row.dataset.bssid;
+  renderList();
+});
+
+cvs.addEventListener('click', e => {
+  const box = cvs.getBoundingClientRect();
+  const x = e.clientX - box.left, y = e.clientY - box.top;
+  let best = null, bestDist = 24;
+  for (const ap of state.aps || []) {
+    if (!ap.in_range) continue;
+    const r = distToR(ap.distance);
+    const px = cx + Math.cos(ap.angle) * r, py = cy + Math.sin(ap.angle) * r;
+    const d = Math.hypot(x - px, y - py);
+    if (d < bestDist) { bestDist = d; best = ap.bssid; }
+  }
+  selected = best === selected ? null : best;
+  renderList();
+});
+
+async function poll() {
+  try {
+    const res = await fetch('/data', { cache: 'no-store' });
+    state = await res.json();
+    renderHeader(); renderList();
+  } catch (err) {
+    document.getElementById('source').textContent = 'OFFLINE - retrying';
+    document.getElementById('status').classList.remove('live');
+  }
+}
+
+resize();
+requestAnimationFrame(frame);
+poll();
+setInterval(poll, 1000);
+</script>
+</body>
+</html>

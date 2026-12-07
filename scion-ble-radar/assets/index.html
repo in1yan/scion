@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>SCION // BLE RADAR MONITOR</title>
+  <link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+<div class="app">
+
+  <header class="topbar">
+    <div class="brand"><span class="brand-mark">◎</span> SCION <span class="brand-sub">// BLE RADAR MONITOR</span></div>
+    <div class="top-meta">
+      <span id="connectionIndicator" class="pill warn">CONNECTING</span>
+      <span id="scannerState" class="pill">SCANNER: STOPPED</span>
+      <span id="uptimeValue" class="pill">UPTIME 00:00</span>
+      <span id="lastUpdate" class="pill">--:--:--</span>
+    </div>
+  </header>
+
+  <div id="errorBanner" class="error-banner hidden"></div>
+
+  <section class="stats-grid" aria-label="Dashboard statistics">
+    <article class="stat-card"><span>ACTIVE BLE ADDRESSES</span><strong id="stat-active">0</strong><small>seen &le; 10 s</small></article>
+    <article class="stat-card"><span>IN 60-S HISTORY</span><strong id="stat-history">0</strong><small>rolling window</small></article>
+    <article class="stat-card"><span>TOTAL ADDRESSES</span><strong id="stat-total">0</strong><small>this session</small></article>
+    <article class="stat-card"><span>OBSERVATIONS</span><strong id="stat-observations">0</strong><small>advert packets</small></article>
+    <article class="stat-card"><span>NAMED DEVICES</span><strong id="stat-named">0</strong><small>in history</small></article>
+    <article class="stat-card"><span>UNKNOWN DEVICES</span><strong id="stat-unknown">0</strong><small>no name advertised</small></article>
+    <article class="stat-card"><span>STRONGEST RSSI</span><strong id="stat-strongest">—</strong><small>dBm</small></article>
+    <article class="stat-card"><span>AVERAGE RSSI</span><strong id="stat-average">—</strong><small>dBm, active</small></article>
+  </section>
+
+  <main class="main-grid">
+    <section class="panel radar-panel">
+      <div class="panel-title">RADAR SCOPE <span class="panel-note">ILLUSTRATIVE BEARINGS // ESTIMATED RANGE</span></div>
+      <div id="radarWrap" class="radar-wrap"><canvas id="radarCanvas"></canvas></div>
+      <div class="legend">
+        <span><i class="dot near"></i> NEAR &ge; -50 dBm</span>
+        <span><i class="dot medium"></i> MEDIUM &ge; -70 dBm</span>
+        <span><i class="dot far"></i> FAR &lt; -70 dBm</span>
+        <span class="legend-note">Bearing is stable/illustrative, NOT measured direction.</span>
+      </div>
+    </section>
+
+    <aside class="side">
+      <section class="panel controls-panel">
+        <div class="panel-title">SCANNER CONTROLS</div>
+        <div class="button-row">
+          <button id="btnStart" class="btn green">START SCANNING</button>
+          <button id="btnStop" class="btn red">STOP SCANNING</button>
+          <button id="btnClear" class="btn amber">CLEAR HISTORY</button>
+          <button id="btnPause" class="btn">PAUSE RADAR</button>
+          <button id="btnFullscreen" class="btn">FULL SCREEN</button>
+        </div>
+        <div class="calibration">
+          <label>TX POWER (dBm @1m)<input id="txPowerInput" type="number" step="1" value="-59"></label>
+          <label>PATH-LOSS N<input id="pathLossInput" type="number" step="0.1" value="2.5"></label>
+          <label>RANGE (m)<input id="rangeInput" type="number" step="1" value="30"></label>
+          <button id="btnApplyConfig" class="btn small">APPLY</button>
+        </div>
+        <div class="calibration">
+          <label>KNOWN DISTANCE (m)<input id="calDistanceInput" type="number" step="0.1" value="1"></label>
+          <label>MEASURED RSSI (dBm)<input id="calRssiInput" type="number" step="1" value="-59"></label>
+          <button id="btnCalibrate" class="btn small">CALIBRATE TX</button>
+        </div>
+      </section>
+
+      <section class="panel filter-panel">
+        <div class="panel-title">DEVICE FILTER</div>
+        <input id="searchInput" class="search" type="search" placeholder="Search name or address…">
+        <div class="filter-row">
+          <button class="chip active" data-filter="ALL">ALL</button>
+          <button class="chip" data-filter="NEAR">NEAR</button>
+          <button class="chip" data-filter="MEDIUM">MEDIUM</button>
+          <button class="chip" data-filter="FAR">FAR</button>
+        </div>
+      </section>
+
+      <section class="panel table-panel">
+        <div class="panel-title">LIVE DEVICE TABLE <span class="panel-note">sorted by strongest RSSI</span></div>
+        <div class="table-scroll">
+          <table>
+            <thead><tr><th>Name</th><th>Address</th><th>RSSI</th><th>Distance*</th><th>Last seen</th><th>Status</th></tr></thead>
+            <tbody id="deviceRows"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <section class="panel graph-panel">
+        <div class="panel-title">RSSI TREND <span id="graphLabel" class="panel-note">select a device</span></div>
+        <canvas id="rssiGraph"></canvas>
+      </section>
+
+      <section class="panel details-panel">
+        <div class="panel-title">DEVICE DETAILS</div>
+        <div id="deviceDetails" class="details">Select a device row to inspect its latest advertisement.</div>
+      </section>
+    </aside>
+  </main>
+
+  <footer>
+    * Distances are approximate RSSI-based estimates, not measured ranges. Addresses may be randomized;
+    address counts are NOT people counts. BLE advertising only - no connections, no Wi-Fi.
+  </footer>
+</div>
+
+<script src="js/radar.js"></script>
+<script src="js/dashboard.js"></script>
+</body>
+</html>
