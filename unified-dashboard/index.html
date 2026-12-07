@@ -565,13 +565,17 @@
         const maxRange = Math.max(bleMax, wifiMax, 10);
         $("radarRange").textContent = `range: ${maxRange.toFixed(0)}m`;
 
-        // Rings
+        // Rings + distance labels
         ctx.strokeStyle = "#464038";
         ctx.lineWidth = 1 * dpr;
+        ctx.font = `${10 * dpr}px monospace`;
         for (let i = 1; i <= 3; i++) {
+          const rr = (radius * i) / 3;
           ctx.beginPath();
-          ctx.arc(cx, cy, (radius * i) / 3, 0, Math.PI * 2);
+          ctx.arc(cx, cy, rr, 0, Math.PI * 2);
           ctx.stroke();
+          ctx.fillStyle = "#828995";
+          ctx.fillText(`${((maxRange * i) / 3).toFixed(0)}m`, cx + 4 * dpr, cy - rr + 11 * dpr);
         }
         // Crosshair
         ctx.beginPath();
@@ -590,7 +594,7 @@
         ctx.lineTo(sx, sy);
         ctx.stroke();
 
-        // Points
+        // Points + labels for all plotted devices
         ctx.font = `${10 * dpr}px monospace`;
         for (const r of allRows) {
           if (r.kind === "BLE" && !state.showBle) continue;
@@ -618,10 +622,15 @@
             ctx.fill();
           }
 
-          if (isSel || r.connected) {
-            ctx.fillStyle = "#e2c799";
-            ctx.fillText(r.name.slice(0, 14), px + 6 * dpr, py + 3 * dpr);
-          }
+          const shortName = (r.name === "Unknown Device" ? r.id.slice(-8) : r.name).slice(0, 12);
+          const label = `${shortName} ${r.dist.toFixed(1)}m`;
+          const lx = px + 6 * dpr;
+          const ly = py + 3 * dpr;
+          const tw = ctx.measureText(label).width;
+          ctx.fillStyle = "rgba(20, 22, 25, 0.78)";
+          ctx.fillRect(lx - 2 * dpr, ly - 9 * dpr, tw + 4 * dpr, 12 * dpr);
+          ctx.fillStyle = (isSel || r.connected) ? "#e2c799" : (r.kind === "BLE" ? "#c2cf9c" : "#a8cad6");
+          ctx.fillText(label, lx, ly);
         }
       }
 
