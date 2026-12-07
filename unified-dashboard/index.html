@@ -1,0 +1,729 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>SCION // Unified TUI Monitor</title>
+  <style>
+    :root {
+      --bg: #111214;
+      --panel: #141619;
+      --border: #7a6e5d;
+      --border-dim: #464038;
+      --title: #e2c799;
+      --key: #d98c5f;
+      --text: #e6e1d6;
+      --muted: #828995;
+      --green: #98a869;
+      --sand: #d4b96e;
+      --coral: #c97b63;
+      --cyan: #7aa8b8;
+      --track: #262a31;
+    }
+
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      height: 100%;
+      background: var(--bg);
+      color: var(--text);
+      font-family: "JetBrains Mono", "Fira Code", "Cascadia Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 13px;
+      line-height: 1.35;
+    }
+
+    .screen {
+      display: grid;
+      grid-template-columns: minmax(320px, 40%) 1fr;
+      grid-template-rows: auto 1fr;
+      gap: 8px;
+      height: 100vh;
+      padding: 8px;
+    }
+
+    .left-top {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 8px;
+    }
+
+    .panel {
+      position: relative;
+      background: var(--panel);
+      border: 1px solid var(--border);
+      padding: 12px 10px 8px;
+      min-width: 0;
+      min-height: 0;
+      display: flex;
+      flex-direction: column;
+    }
+
+    .panel-right {
+      grid-column: 2;
+      grid-row: 1 / span 2;
+    }
+
+    .panel-radar {
+      grid-column: 1;
+      grid-row: 2;
+    }
+
+    .panel-title {
+      position: absolute;
+      top: -9px;
+      left: 8px;
+      right: 8px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      pointer-events: none;
+      font-size: 12px;
+      white-space: nowrap;
+      overflow: hidden;
+    }
+
+    .tag {
+      background: var(--panel);
+      padding: 0 5px;
+      color: var(--title);
+      font-weight: 700;
+      pointer-events: auto;
+    }
+    .tag sup { color: var(--muted); font-size: 10px; margin-right: 2px; font-weight: 400; }
+
+    .actions {
+      display: flex;
+      gap: 6px;
+      pointer-events: auto;
+    }
+
+    .tbtn {
+      background: var(--panel);
+      color: var(--text);
+      border: none;
+      padding: 0 4px;
+      font: inherit;
+      font-size: 12px;
+      cursor: pointer;
+    }
+    .tbtn:hover { color: var(--title); }
+    .tbtn.active { color: var(--sand); text-decoration: underline; }
+    .tbtn .k { color: var(--key); font-weight: 700; }
+
+    .kv-list {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+    .kv {
+      display: flex;
+      justify-content: space-between;
+      gap: 8px;
+      white-space: nowrap;
+    }
+    .kv .label { color: var(--muted); }
+    .kv .val { color: var(--text); font-weight: 600; }
+    .ok { color: var(--green) !important; }
+    .warn { color: var(--sand) !important; }
+    .bad { color: var(--coral) !important; }
+    .ble-c { color: var(--green); }
+    .wifi-c { color: var(--cyan); }
+
+    .bar-row {
+      display: grid;
+      grid-template-columns: 64px 1fr 48px;
+      align-items: center;
+      gap: 6px;
+      margin-top: 2px;
+    }
+
+    .segbar {
+      display: flex;
+      gap: 2px;
+      height: 10px;
+      align-items: center;
+    }
+    .seg {
+      flex: 1;
+      height: 100%;
+      background: var(--track);
+    }
+    .seg.g { background: var(--green); }
+    .seg.y { background: var(--sand); }
+    .seg.r { background: var(--coral); }
+
+    .radar-wrap {
+      flex: 1;
+      min-height: 200px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      position: relative;
+    }
+    canvas#radar {
+      width: 100%;
+      height: 100%;
+      display: block;
+    }
+    .radar-legend {
+      display: flex;
+      justify-content: space-between;
+      font-size: 11px;
+      color: var(--muted);
+      border-top: 1px solid var(--border-dim);
+      padding-top: 4px;
+      margin-top: 4px;
+    }
+
+    .toolbar {
+      display: flex;
+      gap: 8px;
+      align-items: center;
+      margin-bottom: 6px;
+      padding-bottom: 4px;
+      border-bottom: 1px solid var(--border-dim);
+    }
+    .search {
+      flex: 1;
+      background: #0d0e10;
+      border: 1px solid var(--border-dim);
+      color: var(--text);
+      font: inherit;
+      font-size: 12px;
+      padding: 2px 6px;
+      outline: none;
+    }
+    .search:focus { border-color: var(--border); }
+
+    .table-wrap {
+      flex: 1;
+      overflow: auto;
+      min-height: 0;
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 12px;
+    }
+    thead th {
+      position: sticky;
+      top: 0;
+      background: var(--panel);
+      color: var(--title);
+      text-align: left;
+      font-weight: 700;
+      padding: 2px 6px 4px;
+      border-bottom: 1px solid var(--border-dim);
+      white-space: nowrap;
+    }
+    tbody td {
+      padding: 2px 6px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      max-width: 220px;
+    }
+    tbody tr:hover { background: #1e2127; }
+    tbody tr.selected { background: #262930; }
+
+    .num { text-align: right; font-variant-numeric: tabular-nums; }
+    .meter-cell { width: 110px; min-width: 90px; }
+
+    .footer {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      border-top: 1px solid var(--border-dim);
+      padding-top: 4px;
+      margin-top: 6px;
+      font-size: 11px;
+      color: var(--muted);
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .footer a { color: var(--title); text-decoration: none; }
+    .footer a:hover { text-decoration: underline; }
+
+    @media (max-width: 920px) {
+      .screen {
+        grid-template-columns: 1fr;
+        grid-template-rows: auto auto minmax(320px, 1fr);
+        height: auto;
+        min-height: 100vh;
+      }
+      .panel-right {
+        grid-column: 1;
+        grid-row: 3;
+      }
+    }
+  </style>
+</head>
+<body>
+  <div class="screen">
+    <div class="left-top">
+      <!-- 1: BLE -->
+      <section class="panel">
+        <div class="panel-title">
+          <span class="tag"><sup>1</sup>ble</span>
+          <span class="actions">
+            <button class="tbtn" id="btnStart" title="Start BLE scan">[<span class="k">s</span>]tart</button>
+            <button class="tbtn" id="btnStop" title="Stop BLE scan">[<span class="k">x</span>]stop</button>
+            <button class="tbtn" id="btnClear" title="Clear BLE history">[<span class="k">c</span>]lear</button>
+          </span>
+        </div>
+        <div class="kv-list">
+          <div class="kv"><span class="label">State:</span><span class="val" id="bleState">--</span></div>
+          <div class="kv"><span class="label">Adapter:</span><span class="val" id="bleAdapter">--</span></div>
+          <div class="kv"><span class="label">Active/Hist:</span><span class="val" id="bleCounts">0 / 0</span></div>
+          <div class="kv"><span class="label">Named/Unk:</span><span class="val" id="bleNamed">0 / 0</span></div>
+          <div class="kv"><span class="label">Best RSSI:</span><span class="val" id="bleBest">--</span></div>
+          <div class="bar-row">
+            <span class="label">Signal</span>
+            <div class="segbar" id="bleBar"></div>
+            <span class="val num" id="bleAvg">--</span>
+          </div>
+        </div>
+      </section>
+
+      <!-- 2: WIFI -->
+      <section class="panel">
+        <div class="panel-title">
+          <span class="tag"><sup>2</sup>wifi</span>
+          <span class="actions">
+            <span class="tag" id="wifiSrc" style="font-weight:400;color:var(--muted)">--</span>
+          </span>
+        </div>
+        <div class="kv-list">
+          <div class="kv"><span class="label">Status:</span><span class="val" id="wifiState">--</span></div>
+          <div class="kv"><span class="label">Iface:</span><span class="val" id="wifiIface">--</span></div>
+          <div class="kv"><span class="label">APs Visible:</span><span class="val" id="wifiCount">0</span></div>
+          <div class="kv"><span class="label">Connected:</span><span class="val" id="wifiConn">--</span></div>
+          <div class="kv"><span class="label">Best AP:</span><span class="val" id="wifiBest">--</span></div>
+          <div class="bar-row">
+            <span class="label">Signal</span>
+            <div class="segbar" id="wifiBar"></div>
+            <span class="val num" id="wifiQual">--</span>
+          </div>
+        </div>
+      </section>
+    </div>
+
+    <!-- 3: RADAR -->
+    <section class="panel panel-radar">
+      <div class="panel-title">
+        <span class="tag"><sup>3</sup>radar</span>
+        <span class="actions">
+          <button class="tbtn active" id="togBle">[<span class="k">b</span>]le</button>
+          <button class="tbtn active" id="togWifi">[<span class="k">w</span>]ifi</button>
+          <button class="tbtn" id="togPause">[<span class="k">p</span>]ause</button>
+        </span>
+      </div>
+      <div class="radar-wrap">
+        <canvas id="radar"></canvas>
+      </div>
+      <div class="radar-legend">
+        <span><span class="ble-c">● BLE</span> &nbsp; <span class="wifi-c">◆ WIFI</span></span>
+        <span id="radarRange">range: 30m</span>
+        <span id="radarHover">hover/click row</span>
+      </div>
+    </section>
+
+    <!-- 4: SIGNALS TABLE -->
+    <section class="panel panel-right">
+      <div class="panel-title">
+        <span class="tag"><sup>4</sup>signals</span>
+        <span class="actions">
+          <button class="tbtn active" data-filter="ALL">[<span class="k">a</span>]ll</button>
+          <button class="tbtn" data-filter="BLE">[<span class="k">1</span>]ble</button>
+          <button class="tbtn" data-filter="WIFI">[<span class="k">2</span>]wifi</button>
+          <button class="tbtn active" id="btnSort">sort:<span class="k" id="sortLabel">rssi</span></button>
+        </span>
+      </div>
+
+      <div class="toolbar">
+        <input class="search" id="searchBox" type="text" placeholder="filter mac / ssid / name (/ to focus)">
+        <span id="rowCount" style="color:var(--muted);white-space:nowrap;">0/0</span>
+      </div>
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Type</th>
+              <th>Address / BSSID</th>
+              <th>Name / SSID</th>
+              <th>Info</th>
+              <th class="num">Dist</th>
+              <th class="num">RSSI</th>
+              <th class="meter-cell">Signal</th>
+            </tr>
+          </thead>
+          <tbody id="tbody"></tbody>
+        </table>
+      </div>
+
+      <div class="footer">
+        <span><span class="k">b</span>/<span class="k">w</span> layers · <span class="k">p</span> pause · <span class="k">s</span>/<span class="k">x</span> ble scan · <span class="k">/</span> search</span>
+        <span>
+          <a href="/ble/" target="_blank">BLE UI ↗</a> &nbsp;|&nbsp;
+          <a href="/wifi/" target="_blank">Wi-Fi UI ↗</a> &nbsp;|&nbsp;
+          <span id="lastTs">--:--:--</span>
+        </span>
+      </div>
+    </section>
+  </div>
+
+  <script>
+    (function () {
+      const $ = (id) => document.getElementById(id);
+
+      const state = {
+        ble: null,
+        wifi: null,
+        filter: "ALL",
+        sort: "rssi",
+        showBle: true,
+        showWifi: true,
+        paused: false,
+        search: "",
+        selectedId: null,
+        sweepAngle: 0,
+      };
+
+      function esc(v) {
+        return String(v == null ? "" : v).replace(/[&<>"']/g, (c) => ({
+          "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
+        })[c]);
+      }
+
+      function rssiToPct(rssi) {
+        if (rssi == null || !Number.isFinite(rssi)) return 0;
+        return Math.max(0, Math.min(100, Math.round(((rssi + 95) / 60) * 100)));
+      }
+
+      function renderSegBar(el, pct, count = 12) {
+        const filled = Math.round((pct / 100) * count);
+        let html = "";
+        for (let i = 0; i < count; i++) {
+          let cls = "seg";
+          if (i < filled) {
+            cls += i < count * 0.5 ? " g" : i < count * 0.8 ? " y" : " r";
+          }
+          html += `<span class="${cls}"></span>`;
+        }
+        el.innerHTML = html;
+      }
+
+      function buildRows() {
+        const rows = [];
+        const bleData = state.ble && state.ble.ok && state.ble.data ? state.ble.data : null;
+        const wifiData = state.wifi && state.wifi.ok && state.wifi.data ? state.wifi.data : null;
+
+        if (bleData && Array.isArray(bleData.devices)) {
+          for (const d of bleData.devices) {
+            rows.push({
+              kind: "BLE",
+              id: d.address || "?",
+              name: d.name || "Unknown Device",
+              info: d.active ? "active" : "hist",
+              dist: d.distance,
+              rssi: d.rssi,
+              angle: d.angle ?? 0,
+              connected: false,
+            });
+          }
+        }
+
+        if (wifiData && Array.isArray(wifiData.aps)) {
+          for (const ap of wifiData.aps) {
+            rows.push({
+              kind: "WIFI",
+              id: ap.bssid || "?",
+              name: ap.ssid || "<hidden>",
+              info: `ch${ap.channel || "?"} ${ap.trend ? ap.trend[0] : ""}`.trim(),
+              dist: ap.distance,
+              rssi: ap.rssi,
+              angle: ap.angle ?? 0,
+              connected: Boolean(ap.connected),
+            });
+          }
+        }
+        return rows;
+      }
+
+      function renderPanels() {
+        // BLE summary
+        const bleOk = state.ble && state.ble.ok && state.ble.data;
+        if (bleOk) {
+          const d = state.ble.data;
+          const st = (d.scanner && d.scanner.state) || "STOPPED";
+          const s = d.stats || {};
+          $("bleState").textContent = st;
+          $("bleState").className = "val " + (st === "RUNNING" ? "ok" : st === "ERROR" ? "bad" : "warn");
+          $("bleAdapter").textContent = d.adapter || "unknown";
+          $("bleCounts").textContent = `${s.active_addresses || 0} / ${s.history_addresses || 0}`;
+          $("bleNamed").textContent = `${s.named_devices || 0} / ${s.unknown_devices || 0}`;
+          $("bleBest").textContent = s.strongest_rssi != null ? `${s.strongest_rssi.toFixed(0)} dBm` : "--";
+          $("bleAvg").textContent = s.average_rssi != null ? `${s.average_rssi.toFixed(0)}dBm` : "--";
+          renderSegBar($("bleBar"), rssiToPct(s.strongest_rssi), 10);
+        } else {
+          $("bleState").textContent = "OFFLINE";
+          $("bleState").className = "val bad";
+          $("bleAdapter").textContent = (state.ble && state.ble.error) ? "err" : "--";
+          renderSegBar($("bleBar"), 0, 10);
+        }
+
+        // Wi-Fi summary
+        const wifiOk = state.wifi && state.wifi.ok && state.wifi.data;
+        if (wifiOk) {
+          const w = state.wifi.data;
+          const aps = Array.isArray(w.aps) ? w.aps : [];
+          const conn = aps.find((a) => a.connected);
+          const best = aps.reduce((m, a) => (m == null || a.rssi > m.rssi ? a : m), null);
+          $("wifiSrc").textContent = w.source || "--";
+          $("wifiState").textContent = w.error ? "ERR" : "LIVE";
+          $("wifiState").className = "val " + (w.error ? "bad" : "ok");
+          $("wifiIface").textContent = w.iface || "--";
+          $("wifiCount").textContent = String(aps.length);
+          $("wifiConn").textContent = conn ? (conn.ssid || conn.bssid) : "none";
+          $("wifiBest").textContent = best ? `${best.rssi} dBm` : "--";
+          $("wifiQual").textContent = best ? `${best.quality}%` : "--";
+          renderSegBar($("wifiBar"), best ? best.quality : 0, 10);
+        } else {
+          $("wifiState").textContent = "OFFLINE";
+          $("wifiState").className = "val bad";
+          renderSegBar($("wifiBar"), 0, 10);
+        }
+      }
+
+      function renderTable(allRows) {
+        const q = state.search.trim().toLowerCase();
+        const filtered = allRows.filter((r) => {
+          if (state.filter !== "ALL" && r.kind !== state.filter) return false;
+          if (!q) return true;
+          return (
+            r.id.toLowerCase().includes(q) ||
+            r.name.toLowerCase().includes(q) ||
+            r.kind.toLowerCase().includes(q)
+          );
+        });
+
+        filtered.sort((a, b) => {
+          if (state.sort === "dist") {
+            return (a.dist ?? 9999) - (b.dist ?? 9999);
+          }
+          return (b.rssi ?? -999) - (a.rssi ?? -999);
+        });
+
+        $("rowCount").textContent = `${filtered.length}/${allRows.length}`;
+        const tbody = $("tbody");
+        tbody.innerHTML = filtered.slice(0, 120).map((r) => {
+          const pct = rssiToPct(r.rssi);
+          const filled = Math.round((pct / 100) * 10);
+          let bars = "";
+          for (let i = 0; i < 10; i++) {
+            const cls = i < filled ? (i < 5 ? "g" : i < 8 ? "y" : "r") : "";
+            bars += `<span class="seg ${cls}"></span>`;
+          }
+          const kindCls = r.kind === "BLE" ? "ble-c" : "wifi-c";
+          const selCls = state.selectedId === r.id ? "selected" : "";
+          const star = r.connected ? "★ " : "";
+          const distStr = r.dist != null ? `${r.dist.toFixed(1)}m` : "--";
+          const rssiStr = r.rssi != null ? `${r.rssi}` : "--";
+          return `<tr class="${selCls}" data-id="${esc(r.id)}">
+            <td class="${kindCls}">${r.kind}</td>
+            <td>${esc(r.id)}</td>
+            <td title="${esc(r.name)}">${star}${esc(r.name)}</td>
+            <td style="color:var(--muted)">${esc(r.info)}</td>
+            <td class="num">${distStr}</td>
+            <td class="num">${rssiStr}</td>
+            <td class="meter-cell"><div class="segbar">${bars}</div></td>
+          </tr>`;
+        }).join("");
+      }
+
+      function drawRadar(allRows) {
+        const canvas = $("radar");
+        const rect = canvas.getBoundingClientRect();
+        const dpr = window.devicePixelRatio || 1;
+        const w = Math.max(200, Math.floor(rect.width * dpr));
+        const h = Math.max(200, Math.floor(rect.height * dpr));
+        if (canvas.width !== w || canvas.height !== h) {
+          canvas.width = w;
+          canvas.height = h;
+        }
+        const ctx = canvas.getContext("2d");
+        ctx.clearRect(0, 0, w, h);
+
+        const cx = w / 2;
+        const cy = h / 2;
+        const radius = Math.min(w, h) * 0.43;
+
+        const bleMax = state.ble?.data?.config?.radar_range_m || 30;
+        const wifiMax = state.wifi?.data?.max_range || 30;
+        const maxRange = Math.max(bleMax, wifiMax, 10);
+        $("radarRange").textContent = `range: ${maxRange.toFixed(0)}m`;
+
+        // Rings
+        ctx.strokeStyle = "#464038";
+        ctx.lineWidth = 1 * dpr;
+        for (let i = 1; i <= 3; i++) {
+          ctx.beginPath();
+          ctx.arc(cx, cy, (radius * i) / 3, 0, Math.PI * 2);
+          ctx.stroke();
+        }
+        // Crosshair
+        ctx.beginPath();
+        ctx.moveTo(cx - radius, cy);
+        ctx.lineTo(cx + radius, cy);
+        ctx.moveTo(cx, cy - radius);
+        ctx.lineTo(cx, cy + radius);
+        ctx.stroke();
+
+        // Sweep line
+        const sx = cx + Math.cos(state.sweepAngle) * radius;
+        const sy = cy + Math.sin(state.sweepAngle) * radius;
+        ctx.strokeStyle = "rgba(226, 199, 153, 0.35)";
+        ctx.beginPath();
+        ctx.moveTo(cx, cy);
+        ctx.lineTo(sx, sy);
+        ctx.stroke();
+
+        // Points
+        ctx.font = `${10 * dpr}px monospace`;
+        for (const r of allRows) {
+          if (r.kind === "BLE" && !state.showBle) continue;
+          if (r.kind === "WIFI" && !state.showWifi) continue;
+          if (r.dist == null) continue;
+
+          const norm = Math.min(1, Math.max(0.05, r.dist / maxRange));
+          const px = cx + Math.cos(r.angle) * radius * norm;
+          const py = cy + Math.sin(r.angle) * radius * norm;
+          const isSel = state.selectedId === r.id;
+
+          ctx.fillStyle = r.kind === "BLE" ? "#98a869" : "#7aa8b8";
+          if (r.kind === "BLE") {
+            ctx.beginPath();
+            ctx.arc(px, py, (isSel ? 5 : 3) * dpr, 0, Math.PI * 2);
+            ctx.fill();
+          } else {
+            const s = (isSel ? 5 : 3.5) * dpr;
+            ctx.beginPath();
+            ctx.moveTo(px, py - s);
+            ctx.lineTo(px + s, py);
+            ctx.lineTo(px, py + s);
+            ctx.lineTo(px - s, py);
+            ctx.closePath();
+            ctx.fill();
+          }
+
+          if (isSel || r.connected) {
+            ctx.fillStyle = "#e2c799";
+            ctx.fillText(r.name.slice(0, 14), px + 6 * dpr, py + 3 * dpr);
+          }
+        }
+      }
+
+      async function poll() {
+        if (!state.paused) {
+          try {
+            const res = await fetch("/api/unified", { cache: "no-store" });
+            const payload = await res.json();
+            state.ble = payload.ble;
+            state.wifi = payload.wifi;
+            $("lastTs").textContent = new Date().toLocaleTimeString();
+          } catch (err) {
+            $("lastTs").textContent = "fetch err";
+          }
+        }
+        const rows = buildRows();
+        renderPanels();
+        renderTable(rows);
+        drawRadar(rows);
+      }
+
+      async function bleAction(action) {
+        await fetch(`/api/ble/${action}`, { method: "POST" }).catch(() => {});
+        poll();
+      }
+
+      // Bindings
+      $("btnStart").onclick = () => bleAction("start");
+      $("btnStop").onclick = () => bleAction("stop");
+      $("btnClear").onclick = () => bleAction("clear");
+
+      $("togBle").onclick = () => {
+        state.showBle = !state.showBle;
+        $("togBle").classList.toggle("active", state.showBle);
+      };
+      $("togWifi").onclick = () => {
+        state.showWifi = !state.showWifi;
+        $("togWifi").classList.toggle("active", state.showWifi);
+      };
+      $("togPause").onclick = () => {
+        state.paused = !state.paused;
+        $("togPause").classList.toggle("active", state.paused);
+      };
+      $("btnSort").onclick = () => {
+        state.sort = state.sort === "rssi" ? "dist" : "rssi";
+        $("sortLabel").textContent = state.sort;
+        renderTable(buildRows());
+      };
+
+      document.querySelectorAll("[data-filter]").forEach((btn) => {
+        btn.onclick = () => {
+          state.filter = btn.dataset.filter;
+          document.querySelectorAll("[data-filter]").forEach((b) => b.classList.remove("active"));
+          btn.classList.add("active");
+          renderTable(buildRows());
+        };
+      });
+
+      $("searchBox").oninput = (e) => {
+        state.search = e.target.value;
+        renderTable(buildRows());
+      };
+
+      $("tbody").onclick = (e) => {
+        const tr = e.target.closest("tr");
+        if (!tr) return;
+        state.selectedId = tr.dataset.id === state.selectedId ? null : tr.dataset.id;
+        $("radarHover").textContent = state.selectedId || "hover/click row";
+        const rows = buildRows();
+        renderTable(rows);
+        drawRadar(rows);
+      };
+
+      document.addEventListener("keydown", (e) => {
+        if (document.activeElement === $("searchBox")) {
+          if (e.key === "Escape") $("searchBox").blur();
+          return;
+        }
+        if (e.key === "/") { e.preventDefault(); $("searchBox").focus(); }
+        else if (e.key === "b") $("togBle").click();
+        else if (e.key === "w") $("togWifi").click();
+        else if (e.key === "p") $("togPause").click();
+        else if (e.key === "s") $("btnStart").click();
+        else if (e.key === "x") $("btnStop").click();
+        else if (e.key === "c") $("btnClear").click();
+        else if (e.key === "a") document.querySelector('[data-filter="ALL"]').click();
+        else if (e.key === "1") document.querySelector('[data-filter="BLE"]').click();
+        else if (e.key === "2") document.querySelector('[data-filter="WIFI"]').click();
+      });
+
+      function tick() {
+        if (!state.paused) {
+          state.sweepAngle = (state.sweepAngle + 0.04) % (Math.PI * 2);
+          drawRadar(buildRows());
+        }
+        requestAnimationFrame(tick);
+      }
+
+      poll();
+      setInterval(poll, 1000);
+      requestAnimationFrame(tick);
+    })();
+  </script>
+</body>
+</html>
