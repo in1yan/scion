@@ -1,0 +1,53 @@
+services:
+  ble-radar:
+    build:
+      context: ./scion-ble-radar
+      dockerfile: ../docker/Dockerfile.ble
+    container_name: scion-ble-radar
+    network_mode: host
+    privileged: true
+    volumes:
+      - /var/run/dbus:/var/run/dbus
+      - ./scion-ble-radar/data:/app/data
+    environment:
+      - SCION_DATA_DIR=/app/data
+    restart: unless-stopped
+
+  wifi-radar:
+    build:
+      context: ./scion-for-hotspot
+      dockerfile: ../docker/Dockerfile.wifi
+    container_name: scion-wifi-radar
+    network_mode: host
+    cap_add:
+      - NET_ADMIN
+      - NET_RAW
+    restart: unless-stopped
+
+  # Optional: background presence fusion + STM32 bridge
+  # Comment out or stop if no STM32 RPC sketch is flashed yet.
+  decision-engine:
+    build:
+      context: ./scion-for-hotspot
+      dockerfile: ../docker/Dockerfile.wifi
+    container_name: scion-decision-engine
+    network_mode: host
+    cap_add:
+      - NET_ADMIN
+      - NET_RAW
+    volumes:
+      - /var/run/arduino-router.sock:/var/run/arduino-router.sock
+    command: ["python3", "decision_engine.py", "--dry-run"]
+    restart: unless-stopped
+
+  nginx:
+    image: nginx:alpine
+    container_name: scion-gateway
+    network_mode: host
+    volumes:
+      - ./docker/nginx.conf:/etc/nginx/conf.d/default.conf:ro
+      - ./docker/index.html:/usr/share/nginx/html/index.html:ro
+    depends_on:
+      - ble-radar
+      - wifi-radar
+    restart: unless-stopped
