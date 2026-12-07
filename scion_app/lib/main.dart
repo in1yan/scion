@@ -11,6 +11,7 @@ final _notifications = FlutterLocalNotificationsPlugin();
 final _overlay = FlutterNativeOverlay();
 const _wifiTimerChannel = MethodChannel('scion_app/wifi_timer');
 const _bluetoothChannel = MethodChannel('scion_app/bluetooth_control');
+const _triggerChannel = MethodChannel('scion_app/trigger');
 
 enum _WifiAction {
   enable(
@@ -78,6 +79,16 @@ class _ShizukuPageState extends State<ShizukuPage> {
   DateTime? _deadline;
   Duration _remaining = Duration.zero;
   Timer? _timer;
+
+  bool _triggerRunning = false;
+  Map<Object?, Object?>? _triggerStatus;
+  Timer? _triggerPoll;
+
+  @override
+  void initState() {
+    super.initState();
+    _pollTriggerStatus();
+  }
 
   Future<void> _perform(Future<void> Function() action) async {
     setState(() => _busy = true);
@@ -333,9 +344,171 @@ class _ShizukuPageState extends State<ShizukuPage> {
     return '$hours:$minutes:$seconds';
   }
 
+  bool _statusBool(String key) => (_triggerStatus?[key] as bool?) ?? false;
+  int _statusInt(String key, int fallback) =>
+      (_triggerStatus?[key] as num?)?.toInt() ?? fallback;
+  String _statusString(String key, String fallback) =>
+      (_triggerStatus?[key] as String?) ?? fallback;
+
+  String _formatTimestamp(int milliseconds) {
+    final time = DateTime.fromMillisecondsSinceEpoch(milliseconds);
+    String two(int value) => value.toString().padLeft(2, '0');
+    return '${time.year}-${two(time.month)}-${two(time.day)} '
+        '${two(time.hour)}:${two(time.minute)}:${two(time.second)}';
+  }
+
+  Future<void> _pollTriggerStatus() async {
+    try {
+      final status = await _triggerChannel
+          .invokeMethod<Map<Object?, Object?>>('status');
+      if (!mounted) return;
+      setState(() {
+        _triggerStatus = status;
+        _triggerRunning = (status?['running'] as bool?) ?? false;
+      });
+      _syncTriggerPoll();
+    } on MissingPluginException {
+      // No native side (for example in widget tests); stay stopped.
+    } catch (_) {
+      // Transient channel errors should not break the UI.
+    }
+  }
+
+  void _syncTriggerPoll() {
+    if (_triggerRunning) {
+      _triggerPoll ??= Timer.periodic(
+        const Duration(seconds: 3),
+        (_) => _pollTriggerStatus(),
+      );
+    } else {
+      _triggerPoll?.cancel();
+      _triggerPoll = null;
+    }
+  }
+
+  Future<void> _startTrigger() => _perform(() async {
+    await _ensureNotificationPermission();
+    await _ensureOverlayPermission();
+    try {
+      await Permission.sms.request();
+    } catch (_) {
+      // SMS is only a fallback trigger; continue without it.
+    }
+    await _triggerChannel.invokeMethod<void>('start');
+    await Future<void>.delayed(const Duration(milliseconds: 300));
+    await _pollTriggerStatus();
+    if (mounted) {
+      setState(
+        () => _message =
+            'Rescue trigger listener started. Waiting for D2M or ESP32 Wi-Fi signals.',
+      );
+    }
+  });
+
+  Future<void> _stopTrigger() => _perform(() async {
+    await _triggerChannel.invokeMethod<void>('stop');
+    await Future<void>.delayed(const Duration(milliseconds: 200));
+    await _pollTriggerStatus();
+    if (mounted) {
+      setState(() => _message = 'Rescue trigger listener stopped.');
+    }
+  });
+
+  Future<void> _triggerNow(String source) => _perform(() async {
+    final ok = await _triggerChannel.invokeMethod<bool>(
+      'simulate',
+      {'source': source},
+    );
+    await _pollTriggerStatus();
+    if (mounted) {
+      setState(
+        () => _message = ok == true
+            ? 'Trigger ($source) applied: hotspot + Bluetooth enabled.'
+            : 'Trigger ($source) ran, but some radios could not be enabled. Check Shizuku.',
+      );
+    }
+  });
+
+  List<Widget> _triggerSection(BuildContext context) {
+    final port = _statusInt('port', 47474);
+    final token = _statusString('token', 'SCION-RESCUE');
+    final listening = _statusBool('listening');
+    final shizukuReady = _statusBool('shizukuReady');
+    final lastMs = _statusInt('lastTriggerMs', 0);
+    final lastSource = _statusString('lastSource', '');
+    final lastSuccess = _statusBool('lastSuccess');
+    final lastDetail = _statusString('lastDetail', '');
+
+    return [
+      Text(
+        'Automatic rescue trigger (D2M / ESP32 Wi-Fi)',
+        style: Theme.of(context).textTheme.titleMedium,
+      ),
+      const Text(
+        'When a D2M alert or an ESP32 Wi-Fi trigger arrives, the phone turns on '
+        'its hotspot and Bluetooth so rescuers can find it. Keep the listener running.',
+      ),
+      const Text(
+        'For the Wi-Fi path the phone and ESP32 must share a network (for example '
+        'the same rescue router or the phone hotspot).',
+      ),
+      const SizedBox(height: 8),
+      Text(
+        _triggerRunning
+            ? (listening
+                  ? 'Listener: running, UDP port $port'
+                  : 'Listener: service running, UDP port $port unavailable')
+            : 'Listener: stopped',
+      ),
+      SelectableText(
+        'ESP32 trigger: send a UDP packet to port $port with payload "$token".',
+      ),
+      const SelectableText(
+        'D2M trigger: broadcast com.example.scion_app.D2M_ALERT (send it with '
+        'the package set) or an SMS containing "SCION-RESCUE".',
+      ),
+      if (_triggerRunning && !shizukuReady)
+        const Text(
+          'Shizuku is not ready, so received triggers cannot change the radios yet.',
+        ),
+      const SizedBox(height: 8),
+      FilledButton.tonal(
+        onPressed: _busy
+            ? null
+            : (_triggerRunning ? _stopTrigger : _startTrigger),
+        child: Text(
+          _triggerRunning
+              ? 'Stop rescue trigger listener'
+              : 'Start rescue trigger listener',
+        ),
+      ),
+      FilledButton(
+        onPressed: _busy ? null : () => _triggerNow('manual'),
+        child: const Text('Enable hotspot + Bluetooth now'),
+      ),
+      OutlinedButton(
+        onPressed: _busy ? null : () => _triggerNow('d2m'),
+        child: const Text('Simulate D2M trigger'),
+      ),
+      OutlinedButton(
+        onPressed: _busy ? null : () => _triggerNow('wifi'),
+        child: const Text('Simulate ESP32 Wi-Fi trigger'),
+      ),
+      if (lastMs > 0)
+        Text(
+          'Last trigger: ${lastSource.isEmpty ? 'unknown' : lastSource} at '
+          '${_formatTimestamp(lastMs)} - '
+          '${lastSuccess ? 'success' : 'failed'}'
+          '${lastDetail.isEmpty ? '' : ' ($lastDetail)'}',
+        ),
+      const SizedBox(height: 20),
+    ];
+  }
+
   @override
   void dispose() {
     _timer?.cancel();
+    _triggerPoll?.cancel();
     _minutesController.dispose();
     _secondsController.dispose();
     super.dispose();
@@ -349,7 +522,9 @@ class _ShizukuPageState extends State<ShizukuPage> {
         padding: const EdgeInsets.all(24),
         children: [
           const Text(
-            'SCION is a disaster-response demo using Wi-Fi to search for injured people nearby. This screen controls Wi-Fi; survivor detection is not implemented here.',
+            'SCION is a disaster-response demo. A D2M alert or an ESP32 Wi-Fi '
+            'trigger can turn on this phone\'s hotspot and Bluetooth so rescuers '
+            'can find it. Survivor detection itself is not implemented here.',
           ),
           const SizedBox(height: 8),
           const Text(
@@ -373,6 +548,7 @@ class _ShizukuPageState extends State<ShizukuPage> {
             child: const Text('Request Shizuku permission'),
           ),
           const SizedBox(height: 20),
+          ..._triggerSection(context),
           Text(
             'Laptop Bluetooth control',
             style: Theme.of(context).textTheme.titleMedium,

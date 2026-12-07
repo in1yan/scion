@@ -7,7 +7,6 @@ plugins {
 android {
     namespace = "com.example.scion_app"
     compileSdk = flutter.compileSdkVersion
-    ndkVersion = flutter.ndkVersion
 
     compileOptions {
         isCoreLibraryDesugaringEnabled = true
