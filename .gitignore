@@ -1,0 +1,12 @@
+# Runtime and build files
+/.cache/
+/data/
+**/.cache/
+**/data/*.json
+
+# Python cache
+__pycache__/
+*.py[cod]
+
+# Virtual environments
+.venv/
