@@ -229,6 +229,35 @@
 
     .num { text-align: right; font-variant-numeric: tabular-nums; }
     .meter-cell { width: 110px; min-width: 90px; }
+    .trend-app { color: var(--key); }
+    .trend-rec { color: var(--cyan); }
+    .trend-stab { color: var(--muted); }
+
+    .track-box {
+      position: relative;
+      border: 1px solid var(--border-dim);
+      padding: 10px 8px 6px;
+      margin-top: 8px;
+      background: #101215;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+    .track-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-size: 11px;
+      color: var(--muted);
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .track-head strong { color: var(--title); }
+    canvas#trendGraph {
+      width: 100%;
+      height: 78px;
+      display: block;
+    }
 
     .footer {
       display: flex;
@@ -353,7 +382,7 @@
               <th>Type</th>
               <th>Address / BSSID</th>
               <th>Name / SSID</th>
-              <th>Info</th>
+              <th>Info / Trend</th>
               <th class="num">Dist</th>
               <th class="num">RSSI</th>
               <th class="meter-cell">Signal</th>
@@ -361,6 +390,20 @@
           </thead>
           <tbody id="tbody"></tbody>
         </table>
+      </div>
+
+      <div class="track-box">
+        <div class="panel-title">
+          <span class="tag"><sup>5</sup>track &amp; rssi trend</span>
+          <span class="actions">
+            <button class="tbtn" id="btnUnlock" title="Clear target lock">[<span class="k">Esc</span>]unlock</button>
+          </span>
+        </div>
+        <div class="track-head">
+          <span id="trackMeta">AUTO: waiting for signals... (click blip or row to lock)</span>
+          <span id="trackStats">--</span>
+        </div>
+        <canvas id="trendGraph"></canvas>
       </div>
 
       <div class="footer">
@@ -389,6 +432,8 @@
         search: "",
         selectedId: null,
         sweepAngle: 0,
+        history: Object.create(null),
+        radarPoints: [],
       };
 
       function esc(v) {
@@ -415,6 +460,16 @@
         el.innerHTML = html;
       }
 
+      function computeTrend(id, fallbackTrend) {
+        if (fallbackTrend) return fallbackTrend;
+        const pts = state.history[id];
+        if (!pts || pts.length < 2) return "stable";
+        const delta = pts[pts.length - 1].dist - pts[0].dist;
+        if (delta < -0.4) return "approaching";
+        if (delta > 0.4) return "receding";
+        return "stable";
+      }
+
       function buildRows() {
         const rows = [];
         const bleData = state.ble && state.ble.ok && state.ble.data ? state.ble.data : null;
@@ -422,11 +477,13 @@
 
         if (bleData && Array.isArray(bleData.devices)) {
           for (const d of bleData.devices) {
+            const id = d.address || "?";
             rows.push({
               kind: "BLE",
-              id: d.address || "?",
+              id,
               name: d.name || "Unknown Device",
               info: d.active ? "active" : "hist",
+              trend: computeTrend(id, null),
               dist: d.distance,
               rssi: d.rssi,
               angle: d.angle ?? 0,
@@ -437,11 +494,13 @@
 
         if (wifiData && Array.isArray(wifiData.aps)) {
           for (const ap of wifiData.aps) {
+            const id = ap.bssid || "?";
             rows.push({
               kind: "WIFI",
-              id: ap.bssid || "?",
+              id,
               name: ap.ssid || "<hidden>",
-              info: `ch${ap.channel || "?"} ${ap.trend ? ap.trend[0] : ""}`.trim(),
+              info: `ch${ap.channel || "?"}`,
+              trend: computeTrend(id, ap.trend || "stable"),
               dist: ap.distance,
               rssi: ap.rssi,
               angle: ap.angle ?? 0,
@@ -450,6 +509,16 @@
           }
         }
         return rows;
+      }
+
+      function recordHistory(rows) {
+        const now = Date.now();
+        for (const r of rows) {
+          if (r.rssi == null) continue;
+          const pts = state.history[r.id] || (state.history[r.id] = []);
+          pts.push({ t: now, rssi: r.rssi, dist: r.dist ?? 0 });
+          if (pts.length > 60) pts.shift();
+        }
       }
 
       function renderPanels() {
@@ -531,11 +600,13 @@
           const star = r.connected ? "★ " : "";
           const distStr = r.dist != null ? `${r.dist.toFixed(1)}m` : "--";
           const rssiStr = r.rssi != null ? `${r.rssi}` : "--";
+          const trendArrow = r.trend === "approaching" ? "▼" : r.trend === "receding" ? "▲" : "–";
+          const trendCls = r.trend === "approaching" ? "trend-app" : r.trend === "receding" ? "trend-rec" : "trend-stab";
           return `<tr class="${selCls}" data-id="${esc(r.id)}">
             <td class="${kindCls}">${r.kind}</td>
             <td>${esc(r.id)}</td>
             <td title="${esc(r.name)}">${star}${esc(r.name)}</td>
-            <td style="color:var(--muted)">${esc(r.info)}</td>
+            <td><span style="color:var(--muted)">${esc(r.info)}</span> <span class="${trendCls}" title="${esc(r.trend)}">${trendArrow}</span></td>
             <td class="num">${distStr}</td>
             <td class="num">${rssiStr}</td>
             <td class="meter-cell"><div class="segbar">${bars}</div></td>
@@ -595,6 +666,7 @@
         ctx.stroke();
 
         // Points + labels for all plotted devices
+        state.radarPoints = [];
         ctx.font = `${10 * dpr}px monospace`;
         for (const r of allRows) {
           if (r.kind === "BLE" && !state.showBle) continue;
@@ -605,6 +677,15 @@
           const px = cx + Math.cos(r.angle) * radius * norm;
           const py = cy + Math.sin(r.angle) * radius * norm;
           const isSel = state.selectedId === r.id;
+          state.radarPoints.push({ id: r.id, x: px / dpr, y: py / dpr });
+
+          if (isSel) {
+            ctx.strokeStyle = r.trend === "approaching" ? "#d98c5f" : r.trend === "receding" ? "#7aa8b8" : "#e2c799";
+            ctx.lineWidth = 1.5 * dpr;
+            ctx.beginPath();
+            ctx.arc(px, py, 9 * dpr, 0, Math.PI * 2);
+            ctx.stroke();
+          }
 
           ctx.fillStyle = r.kind === "BLE" ? "#98a869" : "#7aa8b8";
           if (r.kind === "BLE") {
@@ -634,6 +715,83 @@
         }
       }
 
+      function drawTrendGraph(allRows) {
+        const canvas = $("trendGraph");
+        const rect = canvas.getBoundingClientRect();
+        const dpr = window.devicePixelRatio || 1;
+        const w = Math.max(200, Math.floor(rect.width * dpr));
+        const h = Math.max(60, Math.floor(rect.height * dpr));
+        if (canvas.width !== w || canvas.height !== h) {
+          canvas.width = w;
+          canvas.height = h;
+        }
+        const ctx = canvas.getContext("2d");
+        ctx.clearRect(0, 0, w, h);
+
+        let target = allRows.find((r) => r.id === state.selectedId) || null;
+        const locked = Boolean(target);
+        if (!target && allRows.length) {
+          target = allRows.reduce((best, r) => (r.rssi != null && (best == null || r.rssi > best.rssi) ? r : best), null);
+        }
+
+        if (!target) {
+          $("trackMeta").textContent = "AUTO: waiting for signals... (click blip or row to lock)";
+          $("trackStats").textContent = "--";
+          return;
+        }
+
+        const pts = state.history[target.id] || [];
+        const rssis = pts.map((p) => p.rssi);
+        const minR = rssis.length ? Math.min(...rssis) : target.rssi;
+        const maxR = rssis.length ? Math.max(...rssis) : target.rssi;
+        const trendCls = target.trend === "approaching" ? "trend-app" : target.trend === "receding" ? "trend-rec" : "trend-stab";
+        const modeTag = locked ? "LOCKED" : "AUTO";
+        $("trackMeta").innerHTML = `<strong>${modeTag}: ${esc(target.name)}</strong> (${esc(target.id)}) · <span class="${trendCls}">${esc(target.trend)}</span>`;
+        $("trackStats").textContent = `now:${target.rssi ?? "--"}dBm  dist:${target.dist != null ? target.dist.toFixed(1) + "m" : "--"}  min:${minR ?? "--"}  max:${maxR ?? "--"}`;
+
+        // Reference grid (-30, -65, -95 dBm)
+        const padL = 34 * dpr;
+        const padR = 6 * dpr;
+        const padY = 8 * dpr;
+        const gw = w - padL - padR;
+        const gh = h - padY * 2;
+        const yOf = (rssi) => padY + (1 - Math.max(0, Math.min(1, (rssi + 95) / 65))) * gh;
+
+        ctx.font = `${9 * dpr}px monospace`;
+        ctx.lineWidth = 1 * dpr;
+        for (const ref of [-30, -65, -95]) {
+          const y = yOf(ref);
+          ctx.strokeStyle = "#2b2f36";
+          ctx.beginPath();
+          ctx.moveTo(padL, y);
+          ctx.lineTo(w - padR, y);
+          ctx.stroke();
+          ctx.fillStyle = "#828995";
+          ctx.fillText(`${ref}`, 2 * dpr, y + 3 * dpr);
+        }
+
+        if (pts.length < 2) return;
+        const lineColor = target.kind === "BLE" ? "#98a869" : "#7aa8b8";
+        const fillColor = target.kind === "BLE" ? "rgba(152, 168, 105, 0.18)" : "rgba(122, 168, 184, 0.18)";
+
+        ctx.beginPath();
+        pts.forEach((p, idx) => {
+          const x = padL + (idx / (pts.length - 1)) * gw;
+          const y = yOf(p.rssi);
+          if (idx === 0) ctx.moveTo(x, y);
+          else ctx.lineTo(x, y);
+        });
+        ctx.strokeStyle = lineColor;
+        ctx.lineWidth = 1.6 * dpr;
+        ctx.stroke();
+
+        ctx.lineTo(padL + gw, padY + gh);
+        ctx.lineTo(padL, padY + gh);
+        ctx.closePath();
+        ctx.fillStyle = fillColor;
+        ctx.fill();
+      }
+
       async function poll() {
         if (!state.paused) {
           try {
@@ -647,9 +805,11 @@
           }
         }
         const rows = buildRows();
+        if (!state.paused) recordHistory(rows);
         renderPanels();
         renderTable(rows);
         drawRadar(rows);
+        drawTrendGraph(rows);
       }
 
       async function bleAction(action) {
@@ -702,6 +862,36 @@
         const rows = buildRows();
         renderTable(rows);
         drawRadar(rows);
+        drawTrendGraph(rows);
+      };
+
+      $("radar").onclick = (e) => {
+        const rect = $("radar").getBoundingClientRect();
+        const mx = e.clientX - rect.left;
+        const my = e.clientY - rect.top;
+        let bestId = null;
+        let bestD = 18;
+        for (const pt of state.radarPoints) {
+          const d = Math.hypot(pt.x - mx, pt.y - my);
+          if (d < bestD) { bestD = d; bestId = pt.id; }
+        }
+        if (bestId) {
+          state.selectedId = state.selectedId === bestId ? null : bestId;
+          $("radarHover").textContent = state.selectedId || "hover/click row";
+          const rows = buildRows();
+          renderTable(rows);
+          drawRadar(rows);
+          drawTrendGraph(rows);
+        }
+      };
+
+      $("btnUnlock").onclick = () => {
+        state.selectedId = null;
+        $("radarHover").textContent = "hover/click row";
+        const rows = buildRows();
+        renderTable(rows);
+        drawRadar(rows);
+        drawTrendGraph(rows);
       };
 
       document.addEventListener("keydown", (e) => {
@@ -709,7 +899,8 @@
           if (e.key === "Escape") $("searchBox").blur();
           return;
         }
-        if (e.key === "/") { e.preventDefault(); $("searchBox").focus(); }
+        if (e.key === "Escape") $("btnUnlock").click();
+        else if (e.key === "/") { e.preventDefault(); $("searchBox").focus(); }
         else if (e.key === "b") $("togBle").click();
         else if (e.key === "w") $("togWifi").click();
         else if (e.key === "p") $("togPause").click();
