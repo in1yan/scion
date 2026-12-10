@@ -26,7 +26,7 @@ import java.util.concurrent.atomic.AtomicBoolean
  *  - a D2M alert delivered as the custom broadcast or an SMS keyword, which is
  *    picked up by [ScionTriggerReceiver] and forwarded here as ACTION_TRIGGER.
  *
- * A valid trigger turns on the hotspot and Bluetooth via [ScionRadioExecutor].
+ * A valid trigger starts the local-only AP and Bluetooth via [ScionRadioExecutor].
  */
 class ScionTriggerService : Service() {
     private var socket: DatagramSocket? = null
@@ -126,7 +126,7 @@ class ScionTriggerService : Service() {
 
     private fun handleTrigger(source: String) {
         if (!triggerInProgress.compareAndSet(false, true)) return
-        updateNotification("Trigger received from $source; enabling hotspot + Bluetooth")
+        updateNotification("Trigger received from $source; starting local-only AP + Bluetooth")
         Thread {
             try {
                 ScionRadioExecutor.enableRescueRadios(applicationContext, source)

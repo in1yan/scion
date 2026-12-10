@@ -114,9 +114,29 @@ class MainActivity : FlutterActivity() {
                         start()
                     }
                 }
+                "stopSimulation" -> {
+                    Thread {
+                        val ok = ScionRadioExecutor.stopRescueRadios(applicationContext)
+                        Handler(Looper.getMainLooper()).post { result.success(ok) }
+                    }.apply {
+                        isDaemon = true
+                        start()
+                    }
+                }
                 else -> result.notImplemented()
             }
         }
+
+        MethodChannel(messenger, "scion_app/local_only_hotspot")
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "start" -> LocalOnlyHotspotController.start(applicationContext, result)
+                    "stop" -> LocalOnlyHotspotController.stop(result)
+                    "status" -> LocalOnlyHotspotController.status(result)
+                    "sdkInt" -> result.success(Build.VERSION.SDK_INT)
+                    else -> result.notImplemented()
+                }
+            }
     }
 
     private fun triggerStatus(): Map<String, Any?> = mapOf(

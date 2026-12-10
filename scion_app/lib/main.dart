@@ -12,6 +12,7 @@ final _overlay = FlutterNativeOverlay();
 const _wifiTimerChannel = MethodChannel('scion_app/wifi_timer');
 const _bluetoothChannel = MethodChannel('scion_app/bluetooth_control');
 const _triggerChannel = MethodChannel('scion_app/trigger');
+const _localOnlyHotspotChannel = MethodChannel('scion_app/local_only_hotspot');
 
 enum _WifiAction {
   enable(
@@ -83,6 +84,7 @@ class _ShizukuPageState extends State<ShizukuPage> {
   bool _triggerRunning = false;
   Map<Object?, Object?>? _triggerStatus;
   Timer? _triggerPoll;
+  Map<Object?, Object?>? _localOnlyHotspot;
 
   @override
   void initState() {
@@ -359,8 +361,9 @@ class _ShizukuPageState extends State<ShizukuPage> {
 
   Future<void> _pollTriggerStatus() async {
     try {
-      final status = await _triggerChannel
-          .invokeMethod<Map<Object?, Object?>>('status');
+      final status = await _triggerChannel.invokeMethod<Map<Object?, Object?>>(
+        'status',
+      );
       if (!mounted) return;
       setState(() {
         _triggerStatus = status;
@@ -387,6 +390,7 @@ class _ShizukuPageState extends State<ShizukuPage> {
   }
 
   Future<void> _startTrigger() => _perform(() async {
+    if (!await _requestLocalOnlyHotspotPermission()) return;
     await _ensureNotificationPermission();
     await _ensureOverlayPermission();
     try {
@@ -399,8 +403,7 @@ class _ShizukuPageState extends State<ShizukuPage> {
     await _pollTriggerStatus();
     if (mounted) {
       setState(
-        () => _message =
-            'Rescue trigger listener started. Waiting for D2M or ESP32 Wi-Fi signals.',
+        () => _message = 'Rescue trigger listener started. Waiting for D2M or ESP32 Wi-Fi signals.',
       );
     }
   });
@@ -415,18 +418,78 @@ class _ShizukuPageState extends State<ShizukuPage> {
   });
 
   Future<void> _triggerNow(String source) => _perform(() async {
-    final ok = await _triggerChannel.invokeMethod<bool>(
-      'simulate',
-      {'source': source},
-    );
+    if (!await _requestLocalOnlyHotspotPermission()) return;
+    final ok = await _triggerChannel.invokeMethod<bool>('simulate', {
+      'source': source,
+    });
     await _pollTriggerStatus();
+    await _refreshLocalOnlyHotspot();
     if (mounted) {
       setState(
         () => _message = ok == true
-            ? 'Trigger ($source) applied: hotspot + Bluetooth enabled.'
+            ? 'Trigger ($source) applied: local-only AP + Bluetooth enabled; Wi-Fi unchanged.'
             : 'Trigger ($source) ran, but some radios could not be enabled. Check Shizuku.',
       );
     }
+  });
+
+  Future<void> _stopSimulation() => _perform(() async {
+    final ok = await _triggerChannel.invokeMethod<bool>('stopSimulation');
+    await _pollTriggerStatus();
+    await _refreshLocalOnlyHotspot();
+    if (mounted) {
+      setState(
+        () => _message = ok == true
+            ? 'Simulation stopped: local-only AP and Bluetooth off; Wi-Fi unchanged.'
+            : 'Could not stop all rescue radios. Check Shizuku and the trigger status.',
+      );
+    }
+  });
+
+  Future<void> _refreshLocalOnlyHotspot() async {
+    final status = await _localOnlyHotspotChannel
+        .invokeMapMethod<Object?, Object?>('status');
+    if (!mounted) return;
+    setState(() {
+      _localOnlyHotspot = status?['active'] == true ? status : null;
+    });
+  }
+
+  Future<bool> _requestLocalOnlyHotspotPermission() async {
+    final sdkInt =
+        await _localOnlyHotspotChannel.invokeMethod<int>('sdkInt') ?? 0;
+    final permission = sdkInt >= 33
+        ? await Permission.nearbyWifiDevices.request()
+        : await Permission.locationWhenInUse.request();
+    if (permission.isGranted) return true;
+    if (mounted) {
+      setState(
+        () => _message =
+            'Grant nearby Wi-Fi permission to start the local-only AP.',
+      );
+    }
+    return false;
+  }
+
+  Future<void> _startLocalOnlyHotspot() => _perform(() async {
+    if (!await _requestLocalOnlyHotspotPermission()) return;
+
+    final credentials = await _localOnlyHotspotChannel
+        .invokeMapMethod<Object?, Object?>('start');
+    if (!mounted) return;
+    setState(() {
+      _localOnlyHotspot = credentials;
+      _message = 'Temporary local-only AP started. It has no internet access.';
+    });
+  });
+
+  Future<void> _stopLocalOnlyHotspot() => _perform(() async {
+    await _localOnlyHotspotChannel.invokeMethod<void>('stop');
+    if (!mounted) return;
+    setState(() {
+      _localOnlyHotspot = null;
+      _message = 'Temporary local-only AP stopped.';
+    });
   });
 
   List<Widget> _triggerSection(BuildContext context) {
@@ -446,11 +509,10 @@ class _ShizukuPageState extends State<ShizukuPage> {
       ),
       const Text(
         'When a D2M alert or an ESP32 Wi-Fi trigger arrives, the phone turns on '
-        'its hotspot and Bluetooth so rescuers can find it. Keep the listener running.',
+        'its local-only AP and Bluetooth so rescuers can find it. Wi-Fi is not toggled. Keep the listener running.',
       ),
       const Text(
-        'For the Wi-Fi path the phone and ESP32 must share a network (for example '
-        'the same rescue router or the phone hotspot).',
+        'For the ESP32 Wi-Fi path, the phone and ESP32 must be on the same local network.',
       ),
       const SizedBox(height: 8),
       Text(
@@ -484,7 +546,11 @@ class _ShizukuPageState extends State<ShizukuPage> {
       ),
       FilledButton(
         onPressed: _busy ? null : () => _triggerNow('manual'),
-        child: const Text('Enable hotspot + Bluetooth now'),
+        child: const Text('Enable local-only AP + Bluetooth now'),
+      ),
+      OutlinedButton(
+        onPressed: _busy ? null : _stopSimulation,
+        child: const Text('Stop simulation'),
       ),
       OutlinedButton(
         onPressed: _busy ? null : () => _triggerNow('d2m'),
@@ -505,6 +571,31 @@ class _ShizukuPageState extends State<ShizukuPage> {
     ];
   }
 
+  List<Widget> _localOnlyHotspotSection(BuildContext context) => [
+    Text('Local-only AP test', style: Theme.of(context).textTheme.titleMedium),
+    const Text(
+      'Starts a temporary Android local-only network for nearby devices. It has no internet access and ends when stopped or when Android releases the app reservation. Rescue triggers use this AP directly.',
+    ),
+    if (_localOnlyHotspot case final hotspot?)
+      SelectableText(
+        'Network: ${hotspot['ssid'] ?? 'Unknown'}\n'
+        'Password: ${hotspot['passphrase']?.toString().isNotEmpty == true ? hotspot['passphrase'] : 'Open network'}',
+      ),
+    FilledButton.tonal(
+      onPressed: _busy || _localOnlyHotspot != null
+          ? null
+          : _startLocalOnlyHotspot,
+      child: const Text('Start temporary local-only AP'),
+    ),
+    OutlinedButton(
+      onPressed: _busy || _localOnlyHotspot == null
+          ? null
+          : _stopLocalOnlyHotspot,
+      child: const Text('Stop local-only AP'),
+    ),
+    const SizedBox(height: 20),
+  ];
+
   @override
   void dispose() {
     _timer?.cancel();
@@ -523,7 +614,7 @@ class _ShizukuPageState extends State<ShizukuPage> {
         children: [
           const Text(
             'SCION is a disaster-response demo. A D2M alert or an ESP32 Wi-Fi '
-            'trigger can turn on this phone\'s hotspot and Bluetooth so rescuers '
+            'trigger can turn on this phone\'s local-only AP and Bluetooth so rescuers '
             'can find it. Survivor detection itself is not implemented here.',
           ),
           const SizedBox(height: 8),
@@ -549,6 +640,7 @@ class _ShizukuPageState extends State<ShizukuPage> {
           ),
           const SizedBox(height: 20),
           ..._triggerSection(context),
+          ..._localOnlyHotspotSection(context),
           Text(
             'Laptop Bluetooth control',
             style: Theme.of(context).textTheme.titleMedium,

@@ -36,7 +36,7 @@
     .screen {
       display: grid;
       grid-template-columns: minmax(320px, 40%) 1fr;
-      grid-template-rows: auto 1fr;
+      grid-template-rows: auto auto 1fr;
       gap: 8px;
       height: 100vh;
       padding: 8px;
@@ -61,12 +61,23 @@
 
     .panel-right {
       grid-column: 2;
-      grid-row: 1 / span 2;
+      grid-row: 1 / span 3;
+    }
+
+    .panel-mmwave {
+      grid-column: 1;
+      grid-row: 2;
     }
 
     .panel-radar {
       grid-column: 1;
-      grid-row: 2;
+      grid-row: 3;
+    }
+
+    .mm-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 4px 12px;
     }
 
     .panel-title {
@@ -277,13 +288,13 @@
     @media (max-width: 920px) {
       .screen {
         grid-template-columns: 1fr;
-        grid-template-rows: auto auto minmax(320px, 1fr);
+        grid-template-rows: auto auto auto minmax(320px, 1fr);
         height: auto;
         min-height: 100vh;
       }
       .panel-right {
         grid-column: 1;
-        grid-row: 3;
+        grid-row: 4;
       }
     }
   </style>
@@ -338,6 +349,30 @@
       </section>
     </div>
 
+    <!-- 6: MMWAVE (STM32 LD2410) -->
+    <section class="panel panel-mmwave">
+      <div class="panel-title">
+        <span class="tag"><sup>6</sup>mmwave (ld2410)</span>
+        <span class="actions">
+          <span class="tag" id="mmStatus" style="font-weight:400;color:var(--muted)">--</span>
+        </span>
+      </div>
+      <div class="mm-grid">
+        <div class="kv"><span class="label">Target:</span><span class="val" id="mmTarget">--</span></div>
+        <div class="kv"><span class="label">Detect:</span><span class="val" id="mmDetect">-- cm</span></div>
+        <div class="bar-row" style="grid-template-columns: 78px 1fr 38px;">
+          <span class="label" id="mmMovLbl">Mov --cm</span>
+          <div class="segbar" id="mmMovBar"></div>
+          <span class="val num" id="mmMovEng">--%</span>
+        </div>
+        <div class="bar-row" style="grid-template-columns: 78px 1fr 38px;">
+          <span class="label" id="mmStatLbl">Stat --cm</span>
+          <div class="segbar" id="mmStatBar"></div>
+          <span class="val num" id="mmStatEng">--%</span>
+        </div>
+      </div>
+    </section>
+
     <!-- 3: RADAR -->
     <section class="panel panel-radar">
       <div class="panel-title">
@@ -345,6 +380,7 @@
         <span class="actions">
           <button class="tbtn active" id="togBle">[<span class="k">b</span>]le</button>
           <button class="tbtn active" id="togWifi">[<span class="k">w</span>]ifi</button>
+          <button class="tbtn active" id="togMm">[<span class="k">m</span>]mwave</button>
           <button class="tbtn" id="togPause">[<span class="k">p</span>]ause</button>
         </span>
       </div>
@@ -352,7 +388,7 @@
         <canvas id="radar"></canvas>
       </div>
       <div class="radar-legend">
-        <span><span class="ble-c">● BLE</span> &nbsp; <span class="wifi-c">◆ WIFI</span></span>
+        <span><span class="ble-c">● BLE</span> &nbsp; <span class="wifi-c">◆ WIFI</span> &nbsp; <span style="color:var(--key)">◌ MMWAVE</span></span>
         <span id="radarRange">range: 30m</span>
         <span id="radarHover">hover/click row</span>
       </div>
@@ -424,10 +460,12 @@
       const state = {
         ble: null,
         wifi: null,
+        mmwave: null,
         filter: "ALL",
         sort: "rssi",
         showBle: true,
         showWifi: true,
+        showMm: true,
         paused: false,
         search: "",
         selectedId: null,
@@ -564,6 +602,40 @@
           $("wifiState").className = "val bad";
           renderSegBar($("wifiBar"), 0, 10);
         }
+
+        // mmWave (STM32 LD2410)
+        const mmOk = state.mmwave && state.mmwave.ok && state.mmwave.data;
+        if (mmOk) {
+          const m = state.mmwave.data;
+          const online = Boolean(m.online);
+          const states = ["NO TARGET", "MOVING", "STATIONARY", "MOV + STAT"];
+          const stText = online ? (states[m.targetState] || `STATE ${m.targetState}`) : "SENSOR WAIT";
+          $("mmStatus").textContent = online ? "RPC LIVE" : "NO FRAMES";
+          $("mmStatus").style.color = online ? "var(--green)" : "var(--sand)";
+          $("mmTarget").textContent = stText;
+          $("mmTarget").className = "val " + (!online ? "warn" : m.targetState > 0 ? "ok" : "");
+          $("mmDetect").textContent = `${m.detectionDistance ?? 0} cm`;
+          $("mmMovLbl").textContent = `Mov ${m.movingDistance ?? 0}cm`;
+          $("mmStatLbl").textContent = `Stat ${m.stationaryDistance ?? 0}cm`;
+          const movE = Math.max(0, Math.min(100, Number(m.movingEnergy || 0)));
+          const statE = Math.max(0, Math.min(100, Number(m.stationaryEnergy || 0)));
+          $("mmMovEng").textContent = `${movE}%`;
+          $("mmStatEng").textContent = `${statE}%`;
+          renderSegBar($("mmMovBar"), movE, 10);
+          renderSegBar($("mmStatBar"), statE, 10);
+        } else {
+          $("mmStatus").textContent = "OFFLINE";
+          $("mmStatus").style.color = "var(--coral)";
+          $("mmTarget").textContent = (state.mmwave && state.mmwave.error) ? "NO BRIDGE" : "OFFLINE";
+          $("mmTarget").className = "val bad";
+          $("mmDetect").textContent = "-- cm";
+          $("mmMovLbl").textContent = "Mov --cm";
+          $("mmStatLbl").textContent = "Stat --cm";
+          $("mmMovEng").textContent = "--%";
+          $("mmStatEng").textContent = "--%";
+          renderSegBar($("mmMovBar"), 0, 10);
+          renderSegBar($("mmStatBar"), 0, 10);
+        }
       }
 
       function renderTable(allRows) {
@@ -664,6 +736,23 @@
         ctx.moveTo(cx, cy);
         ctx.lineTo(sx, sy);
         ctx.stroke();
+
+        // mmWave human detection ring
+        const mmData = state.mmwave && state.mmwave.ok ? state.mmwave.data : null;
+        if (state.showMm && mmData && mmData.online && mmData.targetState > 0 && mmData.detectionDistance > 0) {
+          const distM = mmData.detectionDistance / 100;
+          const mmR = Math.min(1, Math.max(0.05, distM / maxRange)) * radius;
+          ctx.save();
+          ctx.setLineDash([5 * dpr, 4 * dpr]);
+          ctx.strokeStyle = "#d98c5f";
+          ctx.lineWidth = 1.6 * dpr;
+          ctx.beginPath();
+          ctx.arc(cx, cy, mmR, 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.restore();
+          ctx.fillStyle = "#d98c5f";
+          ctx.fillText(`mmWave ${distM.toFixed(2)}m`, cx + 4 * dpr, cy + mmR - 4 * dpr);
+        }
 
         // Points + labels for all plotted devices
         state.radarPoints = [];
@@ -799,6 +888,7 @@
             const payload = await res.json();
             state.ble = payload.ble;
             state.wifi = payload.wifi;
+            state.mmwave = payload.mmwave;
             $("lastTs").textContent = new Date().toLocaleTimeString();
           } catch (err) {
             $("lastTs").textContent = "fetch err";
@@ -829,6 +919,10 @@
       $("togWifi").onclick = () => {
         state.showWifi = !state.showWifi;
         $("togWifi").classList.toggle("active", state.showWifi);
+      };
+      $("togMm").onclick = () => {
+        state.showMm = !state.showMm;
+        $("togMm").classList.toggle("active", state.showMm);
       };
       $("togPause").onclick = () => {
         state.paused = !state.paused;
@@ -903,6 +997,7 @@
         else if (e.key === "/") { e.preventDefault(); $("searchBox").focus(); }
         else if (e.key === "b") $("togBle").click();
         else if (e.key === "w") $("togWifi").click();
+        else if (e.key === "m") $("togMm").click();
         else if (e.key === "p") $("togPause").click();
         else if (e.key === "s") $("btnStart").click();
         else if (e.key === "x") $("btnStop").click();

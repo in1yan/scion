@@ -49,10 +49,13 @@ services:
       dockerfile: ../docker/Dockerfile.unified
     container_name: scion-unified-ui
     network_mode: host
+    volumes:
+      - /var/run/arduino-router.sock:/var/run/arduino-router.sock
     environment:
       - UNIFIED_PORT=8000
       - BLE_URL=http://127.0.0.1:7000
       - WIFI_URL=http://127.0.0.1:8090
+      - BRIDGE_SOCKET=/var/run/arduino-router.sock
     depends_on:
       - ble-radar
       - wifi-radar

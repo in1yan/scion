@@ -24,11 +24,23 @@ void main() {
     );
     expect(find.text('Laptop Bluetooth control'), findsOneWidget);
     await tester.scrollUntilVisible(
+      find.text('Start temporary local-only AP'),
+      300,
+      scrollable: find.byType(Scrollable).first,
+    );
+    expect(find.text('Local-only AP test'), findsOneWidget);
+    expect(find.text('Stop local-only AP'), findsOneWidget);
+    await tester.scrollUntilVisible(
       find.text('Schedule Wi-Fi search'),
       300,
       scrollable: find.byType(Scrollable).first,
     );
     expect(find.text('Schedule Wi-Fi search'), findsOneWidget);
+    await tester.scrollUntilVisible(
+      find.text('Minutes'),
+      300,
+      scrollable: find.byType(Scrollable).first,
+    );
     expect(find.text('Minutes'), findsOneWidget);
     expect(find.text('Seconds'), findsOneWidget);
     await tester.scrollUntilVisible(
@@ -38,5 +50,23 @@ void main() {
     );
     expect(find.text('Pause Wi-Fi search now'), findsOneWidget);
     expect(find.text('Enable Wi-Fi search now'), findsOneWidget);
+  });
+
+  testWidgets('shows an action to stop the rescue simulation', (
+    WidgetTester tester,
+  ) async {
+    await tester.pumpWidget(const MyApp());
+    await tester.scrollUntilVisible(
+      find.text('Enable local-only AP + Bluetooth now'),
+      300,
+      scrollable: find.byType(Scrollable).first,
+    );
+    expect(find.text('Enable local-only AP + Bluetooth now'), findsOneWidget);
+    await tester.scrollUntilVisible(
+      find.text('Stop simulation'),
+      300,
+      scrollable: find.byType(Scrollable).first,
+    );
+    expect(find.text('Stop simulation'), findsOneWidget);
   });
 }

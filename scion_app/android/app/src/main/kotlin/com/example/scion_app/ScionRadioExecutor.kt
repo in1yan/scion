@@ -25,16 +25,12 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * Runs the radio changes (Wi-Fi, Bluetooth, hotspot) through Shizuku's shell.
+ * Enables the local-only AP through Android and Bluetooth through Shizuku.
  *
- * A trigger turns on both the hotspot and Bluetooth so the phone becomes
- * discoverable to rescuers. Wi-Fi is turned on first because the Android
- * soft-AP generally needs the Wi-Fi radio up before it can start.
+ * A trigger starts the local-only AP and Bluetooth so nearby rescuers can find
+ * the phone without changing the Wi-Fi setting or turning off the screen.
  */
 internal object ScionRadioExecutor {
-    const val HOTSPOT_SSID = "SCION-Rescue"
-    const val HOTSPOT_PASSPHRASE = "scionrescue"
-
     data class CommandResult(val command: String, val exitCode: Int, val output: String) {
         val succeeded: Boolean get() = exitCode == 0
     }
@@ -65,36 +61,36 @@ internal object ScionRadioExecutor {
         notify(context, "SCION rescue search updated", message)
     }
 
-    /**
-     * Turns on hotspot and Bluetooth (and brings Wi-Fi up first). Returns true
-     * only when both the hotspot and Bluetooth commands reported success.
-     */
+    /** Starts the local-only AP and Bluetooth without changing Wi-Fi or screen state. */
     fun enableRescueRadios(context: Context, source: String): Boolean {
         var detail: String
         var success: Boolean
         try {
             requireShizuku()
-            val wifi = enableWifi()
             val bluetooth = enableBluetooth()
-            val hotspot = enableHotspot()
-            success = hotspot.succeeded && bluetooth.succeeded
+            val localAp = try {
+                val credentials = LocalOnlyHotspotController.startBlocking(context)
+                CommandResult("local-only-ap", 0, "SSID=${credentials.ssid}")
+            } catch (error: Exception) {
+                CommandResult("local-only-ap", 1, error.message ?: error.javaClass.simpleName)
+            }
+            success = localAp.succeeded && bluetooth.succeeded
             val beacon = if (bluetooth.succeeded) {
                 setupLocationBeacon(context)
             } else {
                 "location=skipped"
             }
             detail = buildString {
-                append(if (success) "Hotspot + Bluetooth enabled" else "Could not enable all rescue radios")
-                append(" [hotspot=")
-                append(statusWord(hotspot))
+                append(if (success) "Local-only AP + Bluetooth enabled" else "Could not enable all rescue radios")
+                append("; Wi-Fi unchanged")
+                append(" [local-ap=")
+                append(statusWord(localAp))
                 append(", bluetooth=")
                 append(statusWord(bluetooth))
-                append(", wifi=")
-                append(statusWord(wifi))
                 append("]")
-                if (success && hotspot.output.isNotBlank()) {
+                if (success && localAp.output.isNotBlank()) {
                     append(' ')
-                    append(hotspot.output)
+                    append(localAp.output)
                 }
                 append(' ')
                 append(beacon)
@@ -107,10 +103,30 @@ internal object ScionRadioExecutor {
         ScionTriggerState.record(source, success, detail)
         showGlobalOverlay(context, detail)
         notify(context, "SCION rescue trigger", detail)
-        if (success) {
-            sleepFor(2500)
-            turnScreenOff()
+        return success
+    }
+
+    fun stopRescueRadios(context: Context): Boolean {
+        var detail: String
+        var success: Boolean
+        try {
+            LocalOnlyHotspotController.stop()
+            requireShizuku()
+            val bluetooth = disableBluetooth()
+            success = bluetooth.succeeded
+            detail = if (success) {
+                "Rescue simulation stopped: local-only AP and Bluetooth disabled; Wi-Fi unchanged."
+            } else {
+                "Could not disable Bluetooth (${statusWord(bluetooth)}); local-only AP stopped and Wi-Fi unchanged."
+            }
+        } catch (error: Exception) {
+            success = false
+            detail = "Could not stop rescue simulation: ${error.message ?: error.javaClass.simpleName}"
         }
+
+        ScionTriggerState.record("manual_stop", success, detail)
+        showGlobalOverlay(context, detail)
+        notify(context, "SCION rescue simulation stopped", detail)
         return success
     }
 
@@ -243,13 +259,6 @@ internal object ScionRadioExecutor {
         return result[0]
     }
 
-    private fun turnScreenOff() {
-        try {
-            runCommand("input keyevent KEYCODE_SLEEP")
-        } catch (_: Exception) {
-        }
-    }
-
     fun notify(context: Context, title: String, message: String) {
         if (
             Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
@@ -319,190 +328,15 @@ internal object ScionRadioExecutor {
         shown.await(2, TimeUnit.SECONDS)
     }
 
-    private fun enableWifi(): CommandResult = firstSuccess(
-        "cmd -w wifi set-wifi-enabled enabled",
-        "svc wifi enable"
-    )
-
     private fun enableBluetooth(): CommandResult = firstSuccess(
         "cmd bluetooth_manager enable",
         "svc bluetooth enable"
     )
 
-    private fun enableHotspot(): CommandResult {
-        val shellResult = firstSuccess(
-            "cmd -w wifi start-softap $HOTSPOT_SSID wpa2 $HOTSPOT_PASSPHRASE",
-            "cmd -w wifi start-softap $HOTSPOT_SSID open",
-            "cmd -w wifi set-wifi-ap-enabled enabled"
-        )
-        if (shellResult.succeeded) return shellResult
-        return enableHotspotViaUi()
-    }
-
-    /**
-     * ColorOS removes the `cmd wifi start-softap` shell command. In that case we
-     * drive the system Settings app through the Shizuku shell: wake the screen,
-     * open Tethering settings, tap the "Personal hotspot" entry and flip its
-     * switch. The taps are injected as the shell user, so no extra hotspot
-     * permission is needed.
-     */
-    private fun enableHotspotViaUi(): CommandResult {
-        val label = "ui-hotspot"
-        runCommand("input keyevent KEYCODE_WAKEUP")
-        runCommand("wm dismiss-keyguard")
-        val start = runCommand("am start -a android.settings.TETHER_SETTINGS")
-        if (!start.succeeded) {
-            return CommandResult(label, 1, "Could not open tethering settings: ${start.output}")
-        }
-        sleepFor(1800)
-
-        var nodes = dumpUiNodes()
-        var loadAttempts = 0
-        while (
-            !isHotspotPage(nodes) &&
-            nodes.none { it.label.contains("personal hotspot", ignoreCase = true) } &&
-            loadAttempts < 4
-        ) {
-            sleepFor(1200)
-            nodes = dumpUiNodes()
-            loadAttempts++
-        }
-        if (!isHotspotPage(nodes)) {
-            val row = nodes
-                .filter { it.label.contains("personal hotspot", ignoreCase = true) && it.y1 > 150 }
-                .minByOrNull { it.y1 }
-                ?: return CommandResult(label, 1, "Personal hotspot entry not found")
-            runCommand("input tap ${row.centerX} ${row.centerY}")
-            var attempts = 0
-            while (attempts < 3) {
-                sleepFor(1500)
-                nodes = dumpUiNodes()
-                if (isHotspotPage(nodes)) break
-                attempts++
-            }
-        }
-        if (!isHotspotPage(nodes)) {
-            return CommandResult(label, 1, "Hotspot settings page did not open")
-        }
-
-        val initialToggle = mainHotspotSwitch(nodes)
-            ?: return CommandResult(label, 1, "Hotspot switch not found")
-        if (initialToggle.label.equals("On", ignoreCase = true)) {
-            return finishHotspotUi(label, nodes)
-        }
-
-        runCommand("input tap ${initialToggle.centerX} ${initialToggle.centerY}")
-        sleepFor(3500)
-        nodes = dumpUiNodes()
-        var toggle: UiNode? = mainHotspotSwitch(nodes)
-        if (toggle != null && toggle.label.equals("On", ignoreCase = true)) {
-            return finishHotspotUi(label, nodes)
-        }
-
-        val confirm = nodes.firstOrNull {
-            it.label.matches(Regex("(?i)(ok|turn on|allow|confirm|yes|got it)"))
-        }
-        if (confirm != null) {
-            runCommand("input tap ${confirm.centerX} ${confirm.centerY}")
-            sleepFor(2500)
-            nodes = dumpUiNodes()
-            toggle = mainHotspotSwitch(nodes)
-            if (toggle != null && toggle.label.equals("On", ignoreCase = true)) {
-                return finishHotspotUi(label, nodes)
-            }
-        }
-
-        runCommand("input keyevent KEYCODE_HOME")
-        val state = toggle?.label ?: "unknown"
-        return CommandResult(label, 1, "Hotspot still $state after tapping")
-    }
-
-    private fun finishHotspotUi(label: String, nodes: List<UiNode>): CommandResult {
-        runCommand("input keyevent KEYCODE_HOME")
-        val ssid = hotspotSsid(nodes)
-        return CommandResult(label, 0, if (ssid != null) "SSID=$ssid" else "")
-    }
-
-    private fun isHotspotPage(nodes: List<UiNode>): Boolean = nodes.any {
-        it.text.contains("hotspot settings", ignoreCase = true) ||
-            it.text.contains("connection management", ignoreCase = true) ||
-            it.text.startsWith("Name:", ignoreCase = true)
-    }
-
-    private fun mainHotspotSwitch(nodes: List<UiNode>): UiNode? =
-        nodes.filter { it.cls == "android.widget.Switch" }.minByOrNull { it.y1 }
-
-    private fun hotspotSsid(nodes: List<UiNode>): String? {
-        val line = nodes.firstOrNull {
-            it.text.startsWith("Name:", ignoreCase = true)
-        }?.text ?: return null
-        return line
-            .substringAfter("Name:", "")
-            .split("&#10;", "\n")
-            .first()
-            .trim()
-            .ifEmpty { null }
-    }
-
-    private fun dumpUiNodes(): List<UiNode> {
-        repeat(2) { attempt ->
-            val dump = runCommand(
-                "uiautomator dump /data/local/tmp/scion_ui.xml >/dev/null 2>&1; " +
-                    "cat /data/local/tmp/scion_ui.xml"
-            )
-            if (dump.output.contains("<hierarchy")) {
-                return parseUiNodes(dump.output)
-            }
-            if (attempt == 0) sleepFor(600)
-        }
-        return emptyList()
-    }
-
-    private fun parseUiNodes(xml: String): List<UiNode> {
-        val nodes = mutableListOf<UiNode>()
-        for (match in Regex("<node[^>]*>").findAll(xml)) {
-            val tag = match.value
-            val bounds = attrValue(tag, "bounds")
-            val found = Regex("\\[(\\d+),(\\d+)\\]\\[(\\d+),(\\d+)\\]").find(bounds) ?: continue
-            nodes.add(
-                UiNode(
-                    text = attrValue(tag, "text"),
-                    desc = attrValue(tag, "content-desc"),
-                    cls = attrValue(tag, "class"),
-                    x1 = found.groupValues[1].toInt(),
-                    y1 = found.groupValues[2].toInt(),
-                    x2 = found.groupValues[3].toInt(),
-                    y2 = found.groupValues[4].toInt()
-                )
-            )
-        }
-        return nodes
-    }
-
-    private fun attrValue(tag: String, name: String): String =
-        Regex("$name=\"([^\"]*)\"").find(tag)?.groupValues?.get(1) ?: ""
-
-    private fun sleepFor(millis: Long) {
-        try {
-            Thread.sleep(millis)
-        } catch (_: InterruptedException) {
-            Thread.currentThread().interrupt()
-        }
-    }
-
-    private data class UiNode(
-        val text: String,
-        val desc: String,
-        val cls: String,
-        val x1: Int,
-        val y1: Int,
-        val x2: Int,
-        val y2: Int
-    ) {
-        val label: String get() = if (text.isNotBlank()) text else desc
-        val centerX: Int get() = (x1 + x2) / 2
-        val centerY: Int get() = (y1 + y2) / 2
-    }
+    private fun disableBluetooth(): CommandResult = firstSuccess(
+        "cmd bluetooth_manager disable",
+        "svc bluetooth disable"
+    )
 
     private fun statusWord(result: CommandResult): String =
         if (result.succeeded) "ON" else "FAILED"
